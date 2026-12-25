@@ -138,11 +138,13 @@ pub fn robot_command_from_proto(cmd: &sim::RobotCommand) -> RobotCommand {
             },
         });
 
+    // NaN passes, so that the core refuses the command.
+    let is_on = |s: &f64| *s > 0.0 || s.is_nan();
     RobotCommand {
         movement,
-        kick_speed: cmd.kick_speed.map(|s| s as f64).filter(|s| *s > 0.0),
+        kick_speed: cmd.kick_speed.map(f64::from).filter(is_on),
         kick_angle_deg: cmd.kick_angle.unwrap_or(0.0) as f64,
-        dribbler_rpm: cmd.dribbler_speed.map(|s| s as f64).filter(|s| *s > 0.0),
+        dribbler_rpm: cmd.dribbler_speed.map(f64::from).filter(is_on),
     }
 }
 

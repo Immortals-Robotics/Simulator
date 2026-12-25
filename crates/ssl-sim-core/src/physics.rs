@@ -132,6 +132,8 @@ pub fn step_ball(
         let a = delta * BALL_FORCE_GAIN - ball.state.vel_xy() * (2.0 * BALL_FORCE_GAIN.sqrt());
         ball.state.vel.x += a.x * dt;
         ball.state.vel.y += a.y * dt;
+        // As for the dribbler: the rest snap would undo the push.
+        params.rest_speed = 0.0;
         // Dragging: keep the ball rolling so only rolling friction resists.
         ball.state.spin = ball.state.vel_xy();
     }
@@ -160,8 +162,14 @@ pub fn step_ball(
             ball.state = traj.state_at(contact.time);
             remaining -= contact.time;
         }
-        let impulse =
-            collision::resolve_ball_contact(&mut ball.state, &contact, &params, &config.contact);
+        let floor = collision::support_height(&ball.state, robots);
+        let impulse = collision::resolve_ball_contact(
+            &mut ball.state,
+            &contact,
+            floor,
+            &params,
+            &config.contact,
+        );
         if let Some(robot) = contact.surface.robot().and_then(|id| robots.get_mut(&id)) {
             let j = Vec2::new(impulse.x, impulse.y);
             let contact_point = ball.state.pos_xy() - contact.normal_xy() * params.radius;

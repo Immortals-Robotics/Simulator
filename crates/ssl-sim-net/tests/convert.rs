@@ -722,6 +722,7 @@ fn core_errors_keep_their_stable_wire_code() {
         SimError::TeleportSafelyPartial("x".into()),
         SimError::CreateNoPosRobot("x".into()),
         SimError::InvalidSpec("x".into()),
+        SimError::InvalidCommand("x".into()),
         SimError::Unsupported("x".into()),
         SimError::UnknownRobot(RobotId::new(Team::Blue, 1)),
         SimError::InvalidStep("x".into()),

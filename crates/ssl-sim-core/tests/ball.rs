@@ -140,12 +140,12 @@ fn dribbler_budget_is_the_only_holding_force() {
         ("reverse", Vec2::ZERO, Vec2::new(-1.5, 0.0)),
         ("strafe", Vec2::ZERO, Vec2::new(0.0, 1.5)),
     ] {
-        for accel in [2.0, 2.5, 2.8, 3.2, 3.5, 4.0, 4.5] {
+        for accel in [2.5, 2.8, 3.2, 3.5, 4.0] {
             let (left, holding, error) = manoeuvre(accel, from, to);
             println!("{name} {accel}: left {left}, holding {holding}, {error} m from the seat");
-            if accel == 2.0 {
+            if accel == 2.5 {
                 ok &= !left && holding && error < 0.005;
-            } else if accel == 4.5 {
+            } else if accel == 3.5 {
                 ok &= left && !holding;
             }
         }
@@ -215,6 +215,56 @@ fn stale_kick_command_does_not_fire() {
     w.set_robot_command(ID, command).unwrap();
     w.step();
     assert!(kicked(&mut w), "a fresh command did not kick");
+}
+
+#[test]
+fn chip_that_hits_a_board_in_the_air_keeps_its_first_bounce() {
+    let mut w = world(DriveModel::Wheels, 3.5, 0.0, Vec2::ZERO, 0.0);
+    w.teleport_ball(TeleportBall {
+        position: Some(Vec3::new(6.0, 3.0, 0.0)), // the board is at x = 6.3
+        velocity: Some(Vec3::new(3.0, 0.0, 1.0)),
+        ..Default::default()
+    })
+    .unwrap();
+    let mut before = w.ball().state;
+    for _ in 0..1000 {
+        w.step();
+        let ball = w.ball().state;
+        if before.vel.z < 0.0 && ball.vel.z >= 0.0 {
+            println!(
+                "{} m/s before and {} after touchdown",
+                before.vel.x, ball.vel.x
+            );
+            assert!((before.vel.x + 1.5).abs() < 1e-9, "did not hit the board");
+            let expected = before.vel.x * BallParams::default().chip_damping_xy_first_hop;
+            assert!((ball.vel.x - expected).abs() < 1e-3, "{}", ball.vel.x);
+            return;
+        }
+        before = ball;
+    }
+    panic!("no touchdown");
+}
+
+#[test]
+fn by_force_moves_a_resting_ball_that_is_close_to_its_target() {
+    let mut ok = true;
+    for distance in [0.2, 0.05] {
+        let mut w = world(DriveModel::Wheels, 3.5, 0.0, Vec2::ZERO, 0.0);
+        place_ball(&mut w, Vec2::ZERO, Vec2::ZERO);
+        w.teleport_ball(TeleportBall {
+            position: Some(Vec3::new(distance, 0.0, 0.0)),
+            by_force: true,
+            ..Default::default()
+        })
+        .unwrap();
+        for _ in 0..5000 {
+            w.step();
+        }
+        let x = w.ball().state.pos.x;
+        println!("target {distance}: ball at {x} after 5 s");
+        ok &= (x - distance).abs() < 0.02;
+    }
+    assert!(ok);
 }
 
 #[test]

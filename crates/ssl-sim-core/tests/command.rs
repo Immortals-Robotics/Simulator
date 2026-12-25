@@ -3,7 +3,7 @@
 
 use ssl_sim_core::field::Division;
 use ssl_sim_core::params::{Realism, SimConfig};
-use ssl_sim_core::types::{RobotCommand, TeleportRobot};
+use ssl_sim_core::types::{RobotCommand, SimError, TeleportRobot};
 use ssl_sim_core::{MoveCommand, RobotId, Team, Vec2, World};
 
 const ID: RobotId = RobotId {
@@ -164,6 +164,74 @@ fn glue_dribbler_applies_from_construction() {
     assert!(w.robots().values().all(|r| r.specs.dribbler.glue));
     assert!(w.default_specs(Team::Blue).dribbler.glue);
     assert!(w.default_specs(Team::Yellow).dribbler.glue);
+}
+
+#[test]
+fn spec_updates_keep_the_realism_dribbler_mode() {
+    for glue in [false, true] {
+        let mut w = world(0.0);
+        w.set_realism(Realism {
+            simulate_dribbling: !glue,
+            ..Realism::none()
+        });
+        let mut specs = w.default_specs(Team::Blue);
+        specs.dribbler.glue = !glue;
+        w.set_robot_specs(ID, specs).unwrap();
+        w.set_default_specs(Team::Blue, specs).unwrap();
+        assert_eq!(w.robots()[&ID].specs.dribbler.glue, glue);
+        assert_eq!(w.default_specs(Team::Blue).dribbler.glue, glue);
+    }
+}
+
+#[test]
+fn a_full_queue_delivers_early_instead_of_dropping() {
+    // 100 commands fit in the delay, more than the queue holds.
+    let mut w = world(0.1);
+    let mut first = None;
+    for i in 1..=500 {
+        w.set_robot_command(ID, forward(1.0)).unwrap();
+        w.step();
+        if w.robots()[&ID].vel != Vec2::ZERO {
+            first.get_or_insert(i);
+        }
+    }
+    assert_eq!(first, Some(65), "substep of the first motion");
+    let speed = w.robots()[&ID].vel.x;
+    assert!((speed - 1.0).abs() < 0.02, "speed {speed}");
+}
+
+#[test]
+fn non_finite_commands_are_refused_and_change_nothing() {
+    for delay in [0.0, 0.02] {
+        let mut w = world(delay);
+        w.set_robot_command(ID, forward(1.0)).unwrap();
+        for bad in [f64::NAN, f64::INFINITY] {
+            for command in [
+                forward(bad),
+                RobotCommand {
+                    kick_speed: Some(bad),
+                    ..Default::default()
+                },
+                RobotCommand {
+                    kick_angle_deg: bad,
+                    ..Default::default()
+                },
+                RobotCommand {
+                    dribbler_rpm: Some(bad),
+                    ..Default::default()
+                },
+            ] {
+                let result = w.set_robot_command(ID, command);
+                assert!(matches!(result, Err(SimError::InvalidCommand(_))));
+            }
+        }
+        for _ in 0..50 {
+            w.step();
+        }
+        let r = &w.robots()[&ID];
+        assert_eq!(r.command, forward(1.0));
+        assert!(r.vel.x > 0.05 && r.pos.is_finite());
+    }
 }
 
 #[test]

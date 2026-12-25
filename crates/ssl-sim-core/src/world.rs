@@ -12,15 +12,15 @@ use crate::field::{default_formation, Division, FieldGeometry, WallSegment};
 use crate::params::{Realism, RobotSpecs, SimConfig};
 use crate::physics;
 use crate::rng::{normal, Rngs};
-use crate::robot::{Robot, Setpoint};
+use crate::robot::{drive, Robot, Setpoint};
 use crate::types::{
     BallState, Event, RobotCommand, RobotId, RobotState, SimError, SimTime, Team, TeleportBall,
     TeleportRobot, Vec2, Vec3,
 };
 use crate::vision::{VisionModel, VisionOutput};
 
-/// Most commands one robot can have on the radio link; the oldest is dropped
-/// beyond that.
+/// Most commands one robot can have on the radio link; beyond that the oldest
+/// is delivered early.
 const MAX_PENDING_COMMANDS: usize = 64;
 
 /// Ground truth of the whole world at one instant.
@@ -270,7 +270,8 @@ impl World {
     // ----- control -----
 
     /// Send a robot command (replacement semantics). It reaches the robot after
-    /// `realism.command_delay`, or right away when that is zero.
+    /// `realism.command_delay`, or right away when that is zero. A command with a
+    /// NaN or infinite number is refused and changes nothing.
     pub fn set_robot_command(
         &mut self,
         id: RobotId,
@@ -279,6 +280,9 @@ impl World {
         let delay = SimTime::from_secs_f64(self.config.realism.command_delay);
         let due = self.time.plus(delay);
         let robot = self.robots.get_mut(&id).ok_or(SimError::UnknownRobot(id))?;
+        if !command.is_finite() {
+            return Err(SimError::InvalidCommand(format!("{id}: {command:?}")));
+        }
         // After the delay was shortened, older commands can still be due later
         // than this one; they are obsolete.
         while robot.pending.back().is_some_and(|&(t, _)| t > due) {
@@ -290,7 +294,9 @@ impl World {
             return Ok(());
         }
         if robot.pending.len() == MAX_PENDING_COMMANDS {
-            robot.pending.pop_front();
+            if let Some((due, oldest)) = robot.pending.pop_front() {
+                robot.set_command(oldest, due);
+            }
         }
         robot.pending.push_back((due, command));
         Ok(())
@@ -378,8 +384,10 @@ impl World {
 
     /// Update specs of one robot (must exist), keeping its state. The robot's
     /// dribbler holding draw keeps its deviation from the (possibly new) mean.
-    pub fn set_robot_specs(&mut self, id: RobotId, specs: RobotSpecs) -> Result<(), SimError> {
+    /// The realism, not `specs`, decides the dribbler mode.
+    pub fn set_robot_specs(&mut self, id: RobotId, mut specs: RobotSpecs) -> Result<(), SimError> {
         validate_specs(&specs)?;
+        specs.dribbler.glue = !self.config.realism.simulate_dribbling;
         match self.robots.get_mut(&id) {
             Some(r) => {
                 let deviation = r.hold_accel_actual - r.specs.dribbler.hold_accel;
@@ -393,8 +401,10 @@ impl World {
     }
 
     /// Update the default specs for a team (used for robots created later).
-    pub fn set_default_specs(&mut self, team: Team, specs: RobotSpecs) -> Result<(), SimError> {
+    /// The realism, not `specs`, decides the dribbler mode.
+    pub fn set_default_specs(&mut self, team: Team, mut specs: RobotSpecs) -> Result<(), SimError> {
         validate_specs(&specs)?;
+        specs.dribbler.glue = !self.config.realism.simulate_dribbling;
         match team {
             Team::Blue => self.config.blue_specs = specs,
             Team::Yellow => self.config.yellow_specs = specs,
@@ -502,7 +512,9 @@ fn validate_specs(s: &RobotSpecs) -> Result<(), SimError> {
         && s.center_to_dribbler < s.radius
         && s.dribbler_width > 0.0
         && s.limits.vel_absolute_max > 0.0
-        && s.limits.vel_angular_max > 0.0;
+        && s.limits.vel_angular_max > 0.0
+        && s.drive.wheel_mount_radius > 0.0
+        && drive::wheels_span_all_axes(s);
     if ok {
         Ok(())
     } else {
@@ -594,6 +606,28 @@ mod tests {
             world.drain_vision();
         }
         kicks
+    }
+
+    #[test]
+    fn specs_whose_wheels_cannot_drive_every_axis_are_rejected() {
+        let mut world = seeded(1);
+        let good = world.default_specs(Team::Blue);
+        let mut no_radius = good;
+        no_radius.drive.wheel_mount_radius = 0.0;
+        let mut same_angles = good;
+        same_angles.wheel_angles.front_left = good.wheel_angles.front_right;
+        same_angles.wheel_angles.back_left = good.wheel_angles.front_right;
+        same_angles.wheel_angles.back_right = good.wheel_angles.front_right;
+        let mut nan_angle = good;
+        nan_angle.wheel_angles.front_left = f64::NAN;
+        for specs in [no_radius, same_angles, nan_angle] {
+            assert!(matches!(
+                world.set_robot_specs(RobotId::new(Team::Blue, 0), specs),
+                Err(SimError::InvalidSpec(_))
+            ));
+            assert!(world.set_default_specs(Team::Blue, specs).is_err());
+        }
+        world.set_default_specs(Team::Blue, good).unwrap();
     }
 
     #[test]

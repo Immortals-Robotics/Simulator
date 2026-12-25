@@ -6,8 +6,8 @@
 //! chord, height-gated by robot height), wall segments (height-gated) and the
 //! room box, ordered by time of impact. Response uses the Sumatra kernel with
 //! `damp_normal` (1 = inelastic) and `damp_tangent` (blend toward the surface
-//! velocity), leaves the ball rolling at its outgoing velocity, and returns the
-//! impulse applied to the other body.
+//! velocity), leaves a ball on the floor rolling at its outgoing velocity, and
+//! returns the impulse applied to the other body.
 //!
 //! The robot hull used for the ball is the exact Minkowski sum of
 //! `disc(R) ∩ {x <= c2d}` with the ball disc: a circle of radius `R + r`
@@ -485,12 +485,16 @@ pub fn support_height(ball: &BallState, robots: &BTreeMap<RobotId, Robot>) -> f6
 }
 
 /// Apply the contact response to `ball` and return the impulse [N s] the
-/// ball exerted on the surface (for robots). The ball leaves rolling at its
-/// outgoing horizontal velocity: the damping values were fitted to velocities
-/// 15 to 110 ms after contact, so they already include what the carpet does.
+/// ball exerted on the surface (for robots). A ball on the floor (`floor_z`, see
+/// `support_height`) or landing on a robot top leaves rolling at its outgoing
+/// horizontal velocity: the damping values were fitted to velocities 15 to
+/// 110 ms after contact, so they already include what the carpet does. A side
+/// contact in the air leaves the spin alone, because the chip model recognises
+/// a kicked ball's first bounce by its zero spin.
 pub fn resolve_ball_contact(
     ball: &mut BallState,
     contact: &BallContact,
+    floor_z: f64,
     params: &BallParams,
     contacts: &ContactParams,
 ) -> Vec3 {
@@ -521,7 +525,10 @@ pub fn resolve_ball_contact(
     let new_vel = n * vn_new + u_tan * damp_t + v_tan * (1.0 - damp_t);
     let impulse = (ball.vel - new_vel) * params.mass;
     ball.vel = new_vel;
-    ball.spin = ball.vel_xy();
+    let airborne = ball.pos.z > floor_z + params.radius + 1e-6 || v.z.abs() > 1e-9;
+    if !airborne || contact.normal_xy() == Vec2::ZERO {
+        ball.spin = ball.vel_xy();
+    }
     impulse
 }
 
@@ -928,7 +935,7 @@ mod tests {
             surface: Surface::RobotHull(RobotId::new(Team::Blue, 0)),
         };
         let before = ball;
-        let j = resolve_ball_contact(&mut ball, &contact, &p, &c);
+        let j = resolve_ball_contact(&mut ball, &contact, 0.0, &p, &c);
         assert_eq!(j, Vec3::ZERO);
         assert_eq!(ball, before);
         // surface moving away faster than the ball approaches: also no effect
@@ -939,7 +946,7 @@ mod tests {
         };
         let mut ball = ball_at(Vec2::ZERO, Vec2::new(1.0, 0.0));
         assert_eq!(
-            resolve_ball_contact(&mut ball, &contact, &p, &c),
+            resolve_ball_contact(&mut ball, &contact, 0.0, &p, &c),
             Vec3::ZERO
         );
     }
@@ -956,7 +963,7 @@ mod tests {
             surface_velocity: Vec2::ZERO,
             surface: Surface::Wall { is_goal: false },
         };
-        let j = resolve_ball_contact(&mut ball, &contact, &p, &c);
+        let j = resolve_ball_contact(&mut ball, &contact, 0.0, &p, &c);
         assert!((ball.vel.x - 2.0 * (1.0 - c.ball_wall_normal)).abs() < 1e-12);
         assert!((ball.vel.y - 0.5).abs() < 1e-12);
         assert!((j.x - (-2.0 - 1.0) * p.mass).abs() < 1e-12);
@@ -969,7 +976,7 @@ mod tests {
             surface: Surface::KickerFace(RobotId::new(Team::Blue, 1)),
             ..contact
         };
-        resolve_ball_contact(&mut ball, &contact, &p, &c);
+        resolve_ball_contact(&mut ball, &contact, 0.0, &p, &c);
         assert!((ball.vel.y - c.ball_kicker_tangent).abs() < 1e-12);
         assert!((ball.vel.x - (1.0 - c.ball_kicker_normal)).abs() < 1e-12);
         // vertical wall: the vertical velocity is scaled by the tangential blend
@@ -980,7 +987,7 @@ mod tests {
             surface: Surface::KickerFace(RobotId::new(Team::Blue, 1)),
             ..contact
         };
-        resolve_ball_contact(&mut ball, &contact, &p, &c);
+        resolve_ball_contact(&mut ball, &contact, 0.0, &p, &c);
         assert!((ball.vel.z - (-3.0) * (1.0 - c.ball_kicker_tangent)).abs() < 1e-12);
     }
 
@@ -998,7 +1005,7 @@ mod tests {
             surface_velocity: Vec2::new(1.0, 0.5),
             surface: Surface::RobotTop(RobotId::new(Team::Blue, 0)),
         };
-        let j = resolve_ball_contact(&mut ball, &contact, &p, &c);
+        let j = resolve_ball_contact(&mut ball, &contact, 0.0, &p, &c);
         assert!((ball.vel.z - 2.0 * (1.0 - c.ball_robot_top_normal)).abs() < 1e-12);
         let kt = c.ball_robot_top_tangent;
         assert!((ball.vel.x - (kt * 1.0 + (1.0 - kt) * 0.8)).abs() < 1e-12);
@@ -1009,7 +1016,10 @@ mod tests {
         // a rising ball is receding: nothing happens
         let mut up = ball;
         let before = up;
-        assert_eq!(resolve_ball_contact(&mut up, &contact, &p, &c), Vec3::ZERO);
+        assert_eq!(
+            resolve_ball_contact(&mut up, &contact, 0.0, &p, &c),
+            Vec3::ZERO
+        );
         assert_eq!(up, before);
     }
 
@@ -1028,7 +1038,7 @@ mod tests {
             if let Some(ct) = sweep_ball(&ball, dt, &map, &[], ROOM, &p) {
                 let st = ball;
                 ball.pos += st.vel * ct.time;
-                let j = resolve_ball_contact(&mut ball, &ct, &p, &c);
+                let j = resolve_ball_contact(&mut ball, &ct, 0.0, &p, &c);
                 hit = Some((ct, j));
                 break;
             }
@@ -1147,7 +1157,7 @@ mod tests {
         b.vel.z = -0.5;
         let ct = sweep_ball(&b, 0.001, &map, &[], ROOM, &p).unwrap();
         let e0 = b.vel.length_squared();
-        resolve_ball_contact(&mut b, &ct, &p, &c);
+        resolve_ball_contact(&mut b, &ct, 0.0, &p, &c);
         assert!(b.vel.length_squared() <= e0 + 1e-12);
         assert!(b.vel.dot(ct.normal) >= 0.0);
     }

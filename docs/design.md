@@ -100,7 +100,8 @@ World::step_for(&mut self, dur)  // n substeps, rejects non-multiples
 Order inside one substep:
 
 1. Apply pending control (teleports, `by_force` movers, spec changes).
-2. Robot actuators: sample latest command (with command timeout → coast),
+2. Robot actuators: act on the newest command that has reached the robot (see
+   the delay queue below; with command timeout → coast),
    firmware limiter, wheel forces, kicker/dribbler logic.
 3. Integrate robots (semi-implicit Euler), then resolve robot–robot and
    robot–boundary contacts (positional correction + restitution/friction
@@ -110,8 +111,13 @@ Order inside one substep:
 5. Bookkeeping: events, `time += dt`, `frame += 1`.
 
 Commands arrive asynchronously (net layer pushes into the world between
-substeps) or synchronously (sync mode). Robots hold the last command; after
-`command_timeout` (default 0.1 s) without a command the robot coasts to a stop
+substeps) or synchronously (sync mode). Each robot has a queue of commands
+still on the radio link; at the start of a substep those older than
+`realism.command_delay` are handed to the robot, in order (with zero delay a
+command skips the queue). The queue holds 64; when it is full the oldest is
+delivered early, so the delay shortens and no command is lost. A command with
+a NaN or infinite number is refused. Robots hold the last delivered command;
+`command_timeout` (default 0.1 s) after its delivery the robot coasts to a stop
 (motors off, decel 8 m/s², 50 rad/s²).
 
 ### 5.2 Ball
@@ -152,6 +158,10 @@ inverses (`vel_for_distance`, `vel_for_touchdown(n, d)`, `vel_for_height`).
 The simulator advances the ball with `trajectory.state_at(dt)`; the same
 type is exported for prediction use by clients.
 
+The `rest_speed` snap is off in a substep in which a dribbler or the `by_force`
+mover pushes the ball: the velocity they add per substep is below it, so a
+resting ball could never start.
+
 **Chip motion**: ballistic with g = 9.81 while `z > 0` or `vz > 0`; on
 touchdown `vel *= (d_xy, d_xy, −d_z)` with `d_xy` = first-hop damping if spin
 is zero, else other-hops damping; spin set to rolling; hop loop ends when the
@@ -163,10 +173,12 @@ surface velocity u (including ω × r of the robot), ball velocity v:
 `if n̂·u ≤ n̂·v: no effect` (receding); `v'_n = n̂·u + (n̂·u − n̂·v)(1 − k_n)`,
 `v'_t = k_t·(t̂·u) + (1 − k_t)(t̂·v)`, `v'_z` scaled by `(1 − k_t)` for
 vertical walls. Pairs: ball–robot hull `k_n 0.5`, `k_t 0.3`; ball–kicker face
-`k_n 0.8`, `k_t 0.4`; ball–wall and ball–goal frame `k_n 0.5`, `k_t 0`. The
-ball leaves every contact rolling at its outgoing horizontal velocity: the
-coefficients were fitted to velocities 15 to 110 ms after contact, so they
-already include what the carpet does afterwards. The robot receives the
+`k_n 0.8`, `k_t 0.4`; ball–wall and ball–goal frame `k_n 0.5`, `k_t 0`. A
+ball on the floor (or landing on a robot top) leaves the contact rolling at its
+outgoing horizontal velocity: the coefficients were fitted to velocities 15 to
+110 ms after contact, so they already include what the carpet does afterwards.
+An airborne ball keeps its spin on side contacts, so that a chip that hits
+something still gets its first-hop damping. The robot receives the
 equal and opposite impulse (negligible but keeps momentum honest).
 
 **Height gating**: a ball contacts a robot only if `z_ball − r < robot.height`;
@@ -451,8 +463,8 @@ determinism test.
   error code.
 - Errors use stable codes: `UNREADABLE`, `PARTIAL_COORD`, `VELOCITY_FORCE`,
   `TELEPORT_SAFELY_PARTIAL`, `CREATE_NOPOS_ROBOT`, `INVALID_SPEC`,
-  `UNSUPPORTED` (with message). Per-robot errors go to the owning team's
-  socket.
+  `INVALID_COMMAND`, `UNSUPPORTED` (with message). Per-robot errors go to the
+  owning team's socket.
 - Sync mode: on `SimulationSyncRequest` the loop applies `simulator_command`
   and `robot_control`, steps `round(sim_step / dt)` substeps (error if not a
   multiple), flushes the vision delay queue *as of the new time*, and answers

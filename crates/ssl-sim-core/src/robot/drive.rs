@@ -138,6 +138,12 @@ fn gram(rows: &[[f64; 3]; 4]) -> [[f64; 3]; 3] {
     out
 }
 
+/// True if the wheels can produce and measure motion in all three axes, i.e.
+/// `A^T A` is invertible. Otherwise the robot could not move at all.
+pub fn wheels_span_all_axes(specs: &RobotSpecs) -> bool {
+    solve3(gram(&wheel_rows(specs)), [1.0; 3]).is_some_and(|x| x.iter().all(|v| v.is_finite()))
+}
+
 /// Solve a 3x3 linear system by Gaussian elimination with partial pivoting.
 fn solve3(mut a: [[f64; 3]; 3], mut b: [f64; 3]) -> Option<[f64; 3]> {
     for col in 0..3 {
@@ -411,6 +417,33 @@ mod tests {
             dt,
         );
         assert_eq!(stopped, Setpoint::default());
+    }
+
+    #[test]
+    fn spin_reversal_brakes_to_zero_then_speeds_up() {
+        let mut specs = RobotSpecs::default();
+        specs.limits.acc_brake_angular_max = 80.0;
+        specs.limits.acc_speedup_angular_max = 20.0;
+        let target = Some(LocalTwist {
+            omega: -4.0,
+            ..Default::default()
+        });
+        let mut sp = Setpoint {
+            omega: 4.0,
+            ..Default::default()
+        };
+        for _ in 0..300 {
+            let next = limit_setpoint(sp, target, 0.0, &specs, 0.001);
+            let rate = (sp.omega - next.omega) / 0.001;
+            // The last braking step may end on either side of zero.
+            if sp.omega > 1e-9 {
+                assert!((rate - 80.0).abs() < 1e-6, "{rate} at {}", sp.omega);
+            } else if sp.omega < -1e-9 && next.omega > -4.0 {
+                assert!((rate - 20.0).abs() < 1e-6, "{rate} at {}", sp.omega);
+            }
+            sp = next;
+        }
+        assert_eq!(sp.omega, -4.0);
     }
 
     /// Drive the robot through the limiter + wheel model for `duration` toward a

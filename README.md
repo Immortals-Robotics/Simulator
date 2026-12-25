@@ -129,7 +129,8 @@ CCW mounting angles, so `ssl-sim-net` negates every angle on the way in and out.
 
 Responses carry `SimulatorError { code, message }` with stable codes:
 `UNREADABLE`, `PARTIAL_COORD`, `VELOCITY_FORCE`, `TELEPORT_SAFELY_PARTIAL`,
-`CREATE_NOPOS_ROBOT`, `INVALID_SPEC`, `UNKNOWN_ROBOT`, `INVALID_STEP`,
+`CREATE_NOPOS_ROBOT`, `INVALID_SPEC`, `INVALID_COMMAND` (a NaN or infinite
+number; the previous command stays), `UNKNOWN_ROBOT`, `INVALID_STEP`,
 `UNSUPPORTED`. Per-robot errors go to the owning team's socket. Unknown robot
 ids in a `RobotControl` are reported but do not stop the rest of the message
 from being applied.
@@ -179,6 +180,16 @@ running simulator without racing it.
 The config file is a `SimConfig`; see `config/example.toml` for a fully
 commented copy of the defaults. Flags override the file
 (`--robots`, `--step-ms`, `--seed`, `--realism`).
+
+**Config files from before the 2026-12 physics rework:**
+
+* `velocity_gain`, `spin_retention` and `roller_radius` are gone; they are
+  ignored if present.
+* The defaults of `mu_drive` and `max_wheel_force` changed to 1.2 and 8.0. A
+  file copied from the old example still sets the old values and so keeps the
+  old traction; delete those lines to get the new one.
+* `realistic` now has a `command_delay` of 10 ms. A file copied from the old
+  example sets it to 0.
 
 Everything except the substep, the seed and the initial robot count can also be
 changed at runtime over the control port:

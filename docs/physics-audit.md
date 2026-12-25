@@ -135,7 +135,8 @@ by 0.6. Two consequences:
 Fix: a contact leaves the ball rolling at its outgoing horizontal velocity
 (the rule already used for bounces on the carpet and on robot tops). The
 fitted coefficients then mean what was measured, for rolling and sliding
-balls alike. `spin_retention` is removed.
+balls alike. An airborne ball keeps its spin on side contacts, so the chip
+model still recognises the first bounce. `spin_retention` is removed.
 
 ### F6. The dribbler holds twice as hard as calibrated, then ejects (dribbler)
 
@@ -162,7 +163,9 @@ Measured after the fix, nominal robot: braking holds at 3.2 m/s² and loses
 the ball at 3.5; reversing and strafing hold at 2.5 and lose it at 3.2. With
 the default limits (3.5 speed-up, 5.0 brake) a robot that uses its full
 acceleration while dribbling now loses the ball, as real ones do; strategy
-code has to drive gently with the ball.
+code has to drive gently with the ball. Turning also counts: at the default
+40 rad/s² the seat accelerates at about 3.9 m/s², above the 3.0 budget, so a
+commanded spin of 5 rad/s or more drops the ball.
 
 ### F7. Smaller defects
 
@@ -176,6 +179,9 @@ code has to drive gently with the ball.
   so the control loop is one radio latency shorter than on real robots.
   Fix: a per-robot delay queue in the core; `realistic` uses 10 ms (an
   assumption until measured on our radios), `none` keeps 0.
+  `SimConfig::default()` carries the 10 ms, so a library user who sends a
+  command and steps once sees it act 10 substeps later. When the queue is full
+  it delivers the oldest command early rather than dropping it.
 - **Glue dribbler ignored at start**: `World::new` does not apply
   `simulate_dribbling = false`; only `set_realism` does.
 - **`by_force` movers never stop spinning**: nothing damps `ω` while pushed.
@@ -212,6 +218,6 @@ Each is a test in `crates/ssl-sim-core/tests/` (`drive.rs`, `ball.rs`,
 | F3 | sideways step to 3 m/s: heading within 0.01 rad, path within 5 mm, speed within 1 % |
 | F3, F4 | stop from 2.5 m/s in every 15° direction: deceleration (90 % to 10 % of the speed) at least 0.97 of the brake limit, heading within 0.02 rad |
 | F5 | rolling ball at 3 m/s, 100 ms after contact: 0.50 ± 0.03 of its speed off the hull and off a board, 0.20 ± 0.03 off the kicker face |
-| F6 | full world, nominal budget: ball kept through braking, reversing and strafing at 2.0 m/s², lost at 4.5 m/s² |
+| F6 | full world, nominal budget: ball kept through braking, reversing and strafing at 2.5 m/s², lost at 3.5 m/s² |
 | F6 | a 30 ms over-budget jolt: ball re-seated within 0.3 s and never moving forward out of the mouth |
 | F7 | kick at 5 rad/s keeps `ω × r` sideways; stale kick does not fire; delayed command acts after `command_delay`; glue at start; pushed robot stops spinning |

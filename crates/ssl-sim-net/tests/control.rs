@@ -339,6 +339,24 @@ fn robot_control_stores_commands_and_answers_with_feedback() {
 }
 
 #[test]
+fn non_finite_commands_are_answered_with_invalid_command() {
+    let mut world = world();
+    let control = sim::RobotControl {
+        robot_commands: vec![sim::RobotCommand {
+            id: 0,
+            kick_speed: Some(f32::NAN),
+            ..Default::default()
+        }],
+    };
+    let response = robot_control::apply_robot_control(&mut world, Team::Blue, &control)
+        .response
+        .expect("response");
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(response.errors[0].code.as_deref(), Some("INVALID_COMMAND"));
+    assert!(response.feedback.is_empty());
+}
+
+#[test]
 fn unknown_robot_ids_error_but_the_rest_is_applied() {
     let mut world = world();
     let control = sim::RobotControl {

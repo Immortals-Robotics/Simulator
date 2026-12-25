@@ -49,7 +49,8 @@ pub struct Robot {
     /// Angular velocity [rad/s].
     pub omega: f64,
     /// Commands still on the radio link as `(due, command)`, oldest first
-    /// (`Realism::command_delay`; `World` fills and drains it).
+    /// (`Realism::command_delay`; `World` fills and drains it). When it is full
+    /// the oldest is delivered early, so the delay shortens and none is lost.
     pub pending: VecDeque<(SimTime, RobotCommand)>,
     /// Command the robot is acting on.
     pub command: RobotCommand,
