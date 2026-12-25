@@ -49,7 +49,7 @@ ssl-sim run [--config sim.toml] [--division a|b] [--robots N]
             [--realism none|realistic|go26|rc26|erforce_friendly|
                        erforce_realistic|erforce_rc2021|<file.toml>]
             [--ball-preset default|go26|rc26|erforce|tigers|grsim]
-            [--robot-limits default|tigers|erforce|kiks|fast|grsim]
+            [--robot-limits default|tigers|erforce|kiks|immortals|fast|grsim]
             [--cameras 1|2|4]
             [--seed N|random] [--vision-addr HOST:PORT] [--localhost]
             [--truth] [--no-legacy-grsim] [--duration SECS]
@@ -129,7 +129,8 @@ CCW mounting angles, so `ssl-sim-net` negates every angle on the way in and out.
 
 Responses carry `SimulatorError { code, message }` with stable codes:
 `UNREADABLE`, `PARTIAL_COORD`, `VELOCITY_FORCE`, `TELEPORT_SAFELY_PARTIAL`,
-`CREATE_NOPOS_ROBOT`, `INVALID_SPEC`, `UNKNOWN_ROBOT`, `INVALID_STEP`,
+`CREATE_NOPOS_ROBOT`, `INVALID_SPEC`, `INVALID_COMMAND` (a NaN or infinite
+number; the previous command stays), `UNKNOWN_ROBOT`, `INVALID_STEP`,
 `UNSUPPORTED`. Per-robot errors go to the owning team's socket. Unknown robot
 ids in a `RobotControl` are reported but do not stop the rest of the message
 from being applied.
@@ -179,6 +180,16 @@ running simulator without racing it.
 The config file is a `SimConfig`; see `config/example.toml` for a fully
 commented copy of the defaults. Flags override the file
 (`--robots`, `--step-ms`, `--seed`, `--realism`).
+
+**Config files from before the 2026-12 physics rework:**
+
+* `velocity_gain`, `spin_retention` and `roller_radius` are gone; they are
+  ignored if present.
+* The defaults of `mu_drive` and `max_wheel_force` changed to 1.2 and 8.0. A
+  file copied from the old example still sets the old values and so keeps the
+  old traction; delete those lines to get the new one.
+* `realistic` now has a `command_delay` of 10 ms. A file copied from the old
+  example sets it to 0.
 
 Everything except the substep, the seed and the initial robot count can also be
 changed at runtime over the control port:
@@ -235,6 +246,7 @@ here, prefixed `erforce_`, for clients that were tuned against their simulator.
 | `missing_robot_detections` | 0 | **0.002** | 0.002 | 0.002 | 0.02 |
 | `vision_delay` [s] | 0.035 | **0.022** | 0.022 | 0.022 | 0.035 |
 | `vision_processing_time` [s] | 0.005 | **0.0073** | 0.0073 | 0.0073 | 0.010 |
+| `command_delay` [s] | 0 | **0.010** (assumed) | 0.010 | 0.010 | 0 |
 | `simulate_dribbling` | true | true | true | true | true |
 | `object_position_offset` [m] | 0 | **0.02** | **0.005** | **0.023** | 0.02 |
 | `calibration_warp_stddev` [m] | 0 | **0.012** | **0.014** | **0.009** | 0 |
@@ -256,8 +268,9 @@ seed and never change during a run.
 
 `robot_command_loss` and `robot_response_loss` are applied by the network layer
 using the world's seeded `packet_loss` stream, so a run with a fixed seed stays
-reproducible. `command_delay` is present in the config but **not implemented
-yet**: commands take effect at the next substep regardless of its value. The
+reproducible. `command_delay` is the radio latency: a robot acts on a command
+that long after the simulator received it. The 10 ms default is an assumption
+for a 60 Hz nRF link, not a measurement; set 0 to act on the next substep. The
 ER-Force `RealismConfigErForce` wire message only covers the first 17 keys; the
 calibration-warp and kick keys are config-file only.
 
@@ -310,7 +323,14 @@ produce identical output, including packet loss. `--seed random` opts out.
 
 ## Pointing the Immortals software at it
 
-Both clients speak the protocols this simulator implements without any change.
+Both clients speak the protocols this simulator implements; the one thing to
+check is the dribbler unit.
+
+**Dribbler speed is in rpm.** The simulator reads `dribbler_speed` as rpm, as
+the protocol defines it, and does not convert other units. Holding strength
+grows linearly up to full at `dribbler.max_speed_rpm` (10 000), so a client that
+sends a small number such as a surface speed in m/s gets almost no dribbler. The
+client must send rpm. (The legacy grSim `spinner` is on/off and means full speed.)
 
 **Tyr** (`source/sender/simulator.cpp`, `grsim.cpp`) — set in Tyr's config:
 
@@ -322,7 +342,8 @@ network.vision_address                  = 224.5.23.2:10020
 ```
 
 Tyr's `simulator.cpp` sends `MoveLocalVelocity`, `kick_angle` 0 for straight
-kicks and 45 for chips, and a dribbler speed in rpm — all handled. Its
+kicks and 45 for chips, which are handled, and copies its own dribbler value
+into `dribbler_speed` unconverted, so that value has to be in rpm. Its
 `grsim.cpp` sends the legacy `grSim_Packet` to 20011; run without
 `--no-legacy-grsim` (the default) to keep that path working.
 
@@ -345,7 +366,9 @@ multicast default; TTL is 1, so traffic stays on the local link.
 ## Building and testing
 
 The official SSL simulation protocol `.proto` files are vendored under
-`protocol/`, so a normal checkout builds without extra setup:
+`protocol/`. Generating the bindings needs the protobuf compiler: `protoc` on
+`PATH`, or its full path in the `PROTOC` environment variable. One way to get it
+is `pip install protoc-wheel-0`. Then:
 
 ```powershell
 cargo check

@@ -149,8 +149,6 @@ pub struct ContactParams {
     pub ball_wall_normal: f64,
     /// Ball vs boundary boards tangential blend.
     pub ball_wall_tangent: f64,
-    /// Factor applied to the ball spin on any contact (1 = keep, 0 = kill).
-    pub spin_retention: f64,
     /// Robot vs robot coefficient of restitution.
     pub robot_robot_restitution: f64,
     /// Robot vs robot tangential friction blend.
@@ -174,7 +172,6 @@ impl Default for ContactParams {
             ball_kicker_tangent: 0.4,
             ball_wall_normal: 0.5,
             ball_wall_tangent: 0.0,
-            spin_retention: 0.6,
             robot_robot_restitution: 0.2,
             robot_robot_friction: 0.1,
             robot_wall_restitution: 0.1,
@@ -218,7 +215,8 @@ impl Default for RobotLimits {
 
 impl RobotLimits {
     /// Named presets fitted from 2026 game logs: `default`, `tigers`,
-    /// `erforce`, `kiks`, `fast` (upper envelope), `grsim` (grSim's limits).
+    /// `erforce`, `kiks`, `immortals`, `fast` (upper envelope), `grsim`
+    /// (grSim's limits).
     pub fn preset(name: &str) -> Option<Self> {
         let d = Self::default();
         Some(match name.to_ascii_lowercase().as_str() {
@@ -246,6 +244,14 @@ impl RobotLimits {
                 acc_speedup_angular_max: 45.0,
                 acc_brake_angular_max: 45.0,
                 ..d
+            },
+            "immortals" => Self {
+                acc_speedup_absolute_max: 3.2,
+                acc_brake_absolute_max: 4.1,
+                vel_absolute_max: 3.4,
+                acc_speedup_angular_max: 40.0,
+                acc_brake_angular_max: 40.0,
+                vel_angular_max: 10.0,
             },
             "fast" => Self {
                 acc_speedup_absolute_max: 4.5,
@@ -331,8 +337,9 @@ pub struct DriveParams {
     pub max_wheel_speed: f64,
     /// Max drive force per wheel [N] (motor torque / wheel radius).
     pub max_wheel_force: f64,
-    /// Drive force per m/s of wheel-speed error [N/(m/s)].
-    pub velocity_gain: f64,
+    /// Time constant [s] of the velocity controller: each body axis follows its
+    /// setpoint as a first-order lag while no wheel saturates.
+    pub velocity_time_constant: f64,
     /// Friction coefficient along the wheel drive direction.
     pub mu_drive: f64,
     /// Friction coefficient along the roller (free) direction.
@@ -350,9 +357,9 @@ impl Default for DriveParams {
             wheel_radius: 0.027,
             wheel_mount_radius: 0.0875,
             max_wheel_speed: 5.0,
-            max_wheel_force: 6.0,
-            velocity_gain: 60.0,
-            mu_drive: 0.8,
+            max_wheel_force: 8.0,
+            velocity_time_constant: 0.02,
+            mu_drive: 1.2,
             mu_lateral: 0.05,
             coast_decel: 8.0,
             coast_angular_decel: 50.0,
@@ -404,11 +411,10 @@ pub struct DribblerParams {
     pub hold_accel_stddev: f64,
     /// Lower clamp for the per-robot draw [m/s^2].
     pub hold_accel_min: f64,
-    /// Roller radius [m], used for the back-spin imparted to the ball.
-    pub roller_radius: f64,
     /// Depth [m] behind the kicker face where the ball is pulled to (seated point).
     pub seat_depth: f64,
     /// Perfect "glue" mode: ball is snapped to the seated point while dribbling.
+    /// `World` sets it from `Realism::simulate_dribbling`.
     pub glue: bool,
 }
 
@@ -419,7 +425,6 @@ impl Default for DribblerParams {
             hold_accel: 3.0,
             hold_accel_stddev: 1.0,
             hold_accel_min: 1.5,
-            roller_radius: 0.007,
             seat_depth: 0.0,
             glue: false,
         }
@@ -657,7 +662,9 @@ pub struct Realism {
     pub simulate_dribbling: bool,
     /// Fixed per-camera radial offset applied to all reported objects [m].
     pub object_position_offset: f64,
-    /// Fixed delay applied to incoming robot commands [s].
+    /// Radio latency [s]: a robot command acts this long after it was sent.
+    /// At most 64 commands per robot are in flight (the oldest is dropped), so
+    /// keep `command_delay * command rate` below that.
     pub command_delay: f64,
     /// Std of the smooth per-camera position warp [m] (spatially varying calibration error).
     pub calibration_warp_stddev: f64,
@@ -795,7 +802,8 @@ impl Realism {
             vision_processing_time: 0.0073,
             simulate_dribbling: true,
             object_position_offset: 0.02,
-            command_delay: 0.0,
+            // Assumed for a 60 Hz nRF link; not measured on the real radios yet.
+            command_delay: 0.010,
             calibration_warp_stddev: 0.012,
             calibration_warp_length: 3.0,
             calibration_orientation_offset: 0.02,

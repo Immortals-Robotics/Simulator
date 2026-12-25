@@ -8,8 +8,8 @@
 //! * `realism.robot_response_loss` drops the response after the commands were
 //!   applied.
 //!
-//! `realism.command_delay` is **not** implemented in this round: commands take
-//! effect at the next substep. See the crate README/report for the deferral.
+//! `realism.command_delay` is applied by the core: `World::set_robot_command`
+//! queues the command and the robot acts on it that much later.
 
 use ssl_sim_core::rng::chance;
 use ssl_sim_core::types::{RobotId, Team};

@@ -100,7 +100,8 @@ World::step_for(&mut self, dur)  // n substeps, rejects non-multiples
 Order inside one substep:
 
 1. Apply pending control (teleports, `by_force` movers, spec changes).
-2. Robot actuators: sample latest command (with command timeout → coast),
+2. Robot actuators: act on the newest command that has reached the robot (see
+   the delay queue below; with command timeout → coast),
    firmware limiter, wheel forces, kicker/dribbler logic.
 3. Integrate robots (semi-implicit Euler), then resolve robot–robot and
    robot–boundary contacts (positional correction + restitution/friction
@@ -110,8 +111,13 @@ Order inside one substep:
 5. Bookkeeping: events, `time += dt`, `frame += 1`.
 
 Commands arrive asynchronously (net layer pushes into the world between
-substeps) or synchronously (sync mode). Robots hold the last command; after
-`command_timeout` (default 0.1 s) without a command the robot coasts to a stop
+substeps) or synchronously (sync mode). Each robot has a queue of commands
+still on the radio link; at the start of a substep those older than
+`realism.command_delay` are handed to the robot, in order (with zero delay a
+command skips the queue). The queue holds 64; when it is full the oldest is
+delivered early, so the delay shortens and no command is lost. A command with
+a NaN or infinite number is refused. Robots hold the last delivered command;
+`command_timeout` (default 0.1 s) after its delivery the robot coasts to a stop
 (motors off, decel 8 m/s², 50 rad/s²).
 
 ### 5.2 Ball
@@ -152,19 +158,27 @@ inverses (`vel_for_distance`, `vel_for_touchdown(n, d)`, `vel_for_height`).
 The simulator advances the ball with `trajectory.state_at(dt)`; the same
 type is exported for prediction use by clients.
 
+The `rest_speed` snap is off in a substep in which a dribbler or the `by_force`
+mover pushes the ball: the velocity they add per substep is below it, so a
+resting ball could never start.
+
 **Chip motion**: ballistic with g = 9.81 while `z > 0` or `vz > 0`; on
 touchdown `vel *= (d_xy, d_xy, −d_z)` with `d_xy` = first-hop damping if spin
 is zero, else other-hops damping; spin set to rolling; hop loop ends when the
 next apex would be below `min_hop_height`, then flat model. No air drag or
 Magnus (documented limitation, hook left for later).
 
-**Collision kernel** (Sumatra, with spin kept): for contact normal n̂, object
+**Collision kernel** (Sumatra): for contact normal n̂, object
 surface velocity u (including ω × r of the robot), ball velocity v:
 `if n̂·u ≤ n̂·v: no effect` (receding); `v'_n = n̂·u + (n̂·u − n̂·v)(1 − k_n)`,
 `v'_t = k_t·(t̂·u) + (1 − k_t)(t̂·v)`, `v'_z` scaled by `(1 − k_t)` for
-vertical walls. Pairs: ball–robot hull `k_n 0.5`, `k_t 0.0`; ball–kicker face
-`k_n 0.6`, `k_t 0.3`; ball–wall `k_n 0.5`; ball–goal frame `k_n 0.5`. Spin is
-reflected and damped by 0.4 rather than discarded. The robot receives the
+vertical walls. Pairs: ball–robot hull `k_n 0.5`, `k_t 0.3`; ball–kicker face
+`k_n 0.8`, `k_t 0.4`; ball–wall and ball–goal frame `k_n 0.5`, `k_t 0`. A
+ball on the floor (or landing on a robot top) leaves the contact rolling at its
+outgoing horizontal velocity: the coefficients were fitted to velocities 15 to
+110 ms after contact, so they already include what the carpet does afterwards.
+An airborne ball keeps its spin on side contacts, so that a chip that hits
+something still gets its first-hop damping. The robot receives the
 equal and opposite impulse (negligible but keeps momentum honest).
 
 **Height gating**: a ball contacts a robot only if `z_ball − r < robot.height`;
@@ -191,15 +205,15 @@ Per-robot `RobotSpecs` (all fields settable live from the protocol):
 | shoot_radius | 0.0965 m | seated ball centre = c2d + r_ball (measured 0.097–0.099 m; seat_depth 0) |
 | max_linear_kick_speed | 6.5 m/s | ER-Force gen-2020 |
 | max_chip_kick_speed | 5.5 m/s | |
-| limits.vel_absolute_max / vel_angular_max | 3.0 m/s / 12 rad/s | fitted 2026 (p99 2.5–2.9, ω max 9–15); presets tigers/erforce/kiks/fast/grsim |
+| limits.vel_absolute_max / vel_angular_max | 3.0 m/s / 12 rad/s | fitted 2026 (p99 2.5–2.9, ω max 9–15); presets tigers/erforce/kiks/immortals/fast/grsim |
 | limits.acc_speedup_absolute_max / brake | 3.5 / 5.0 m/s² | fitted (p95 3.2–4.2 / 4–6) |
 | limits.acc_speedup_angular_max / brake | 40 / 40 rad/s² | |
 | wheel_angles | (60,135,225,300)° CCW | grSim layout |
 | wheel_radius | 0.027 m | grSim ini |
 | motor.max_wheel_speed | derived from vel_absolute_max·1.3 | |
-| motor.max_force_per_wheel | 6 N (≈ 0.16 N·m torque at 0.027 m) | tuned so 4 wheels give ≈ 7–8 m/s² peak |
-| motor.velocity_gain | 60 N per m/s of wheel-speed error | |
-| traction.mu_drive | 0.8 | grSim wheel tangent |
+| drive.max_wheel_force | 8 N (≈ 0.22 N·m torque at 0.027 m) | inferred: above the traction limit, so traction governs |
+| drive.velocity_time_constant | 0.02 s | first-order lag per body axis |
+| drive.mu_drive | 1.2 | inferred: the measured braking must be reachable in every direction |
 | traction.mu_lateral | 0.05 | grSim roller axis |
 | kicker.charge_time | 0.1 s (configurable; realistic ≈ 1–2 s) | ER-Force |
 | kicker.max_ball_height | 0.05 m | ER-Force |
@@ -218,17 +232,27 @@ the cut discs), so face-to-face robots stop at 2·c2d instead of 2·radius.
 **Drive, `wheels` mode (default)**: robot is a 2D rigid body `(x, y, θ, vx,
 vy, ω)` with mass and `inertia_z`. Each substep:
 
-1. *Firmware limiter*: the commanded local twist is rate-limited toward the
-   previous setpoint using `RobotLimits` (separate speed-up and brake
-   accelerations, absolute and angular), then clamped to the velocity limits.
+1. *Firmware limiter*: the commanded local twist is rotated into the world
+   with the current orientation, and the setpoint, a world-frame velocity plus
+   ω, is rate-limited toward it using `RobotLimits`, then clamped to the
+   velocity limits. Working in the world frame bounds the true acceleration:
+   spin does not disturb a straight line, and a circle slows to
+   `v = a_max / ω`. A change that opposes the setpoint (`Δv·v < 0`,
+   `Δω·ω < 0`) uses the brake limit, any other the speed-up limit; between
+   sideways and head-on braking the linear limit follows the half ellipse
+   with those two semi-axes, so it has no jump.
    This is what real firmware does and what strategy code assumes.
-2. *Inverse kinematics*: wheel surface speed setpoints
+2. *Inverse kinematics*: the setpoint is rotated back to the robot frame and
+   turned into wheel surface speed targets
    `u_i* = −vx sin φᵢ + vy cos φᵢ + R·ω` (R = wheel mounting radius = radius −
-   half wheel thickness ≈ 0.0875 m).
-3. *Wheel forces*: actual surface speed `u_i` from the body twist by the same
-   formula; drive force along the wheel tangent
-   `F_i = clamp(K_v (u_i* − u_i), ±F_max)`; traction clamp
-   `|F_i| ≤ mu_drive·N_i`, `N_i = m g / 4`; lateral roller friction
+   half wheel thickness ≈ 0.0875 m), clamped to `max_wheel_speed`.
+3. *Wheel forces*: the least-squares twist `e` of the wheel-speed errors
+   `u_i* − u_i` asks for the body wrench `w = (m e_x, m e_y, I e_ω) / τ`
+   (`τ = velocity_time_constant`), delivered by the minimum-norm wheel forces
+   `F = A (AᵀA)⁻¹ w`, `A` rows `(−sin φᵢ, cos φᵢ, R)`. Unsaturated, the three
+   axes are therefore independent first-order lags. Then motor and traction
+   clamp per wheel, `|F_i| ≤ min(max_wheel_force, mu_drive·N_i)`,
+   `N_i = m g / 4`, and lateral roller friction
    `F_lat = −mu_lateral·N_i·sign(v_lat)` (small). Sum to body force/torque.
 4. *Integrate* with semi-implicit Euler.
 
@@ -240,13 +264,17 @@ robot frame first.
 **Drive, `ideal` mode**: skip 3; integrate the limited setpoint directly. For
 fast CI and for teams that want grSim-like behaviour. Robots still collide.
 
+While a `by_force` mover drags a robot its motors are off in both modes and
+its spin decays at `coast_angular_decel`.
+
 **Kicker**: `kick_speed > 0` in the current command fires when charged and
 the ball is in the kick zone (ball centre within `[c2d − 0.005, c2d +
 r_ball + 0.015]` along the heading, within `±dribbler_width/2` laterally,
 `z_ball < max_ball_height`). Impulse sets the ball velocity to
-`R(θ)·(cos α, 0, sin α)·speed` plus the robot's own velocity, after cancelling
-the ball's incoming normal component; `speed` clamped to `[0.05,
-max_linear|chip]`, `α` = `kick_angle` degrees (any value accepted; 0 straight,
+`R(θ)·(cos α, 0, sin α)·speed` plus the hull's surface velocity at the ball
+(robot velocity and `ω × r`), after cancelling the ball's incoming normal
+component; a command older than `command_timeout` does not fire; `speed`
+clamped to `[0.05, max_linear|chip]`, `α` = `kick_angle` degrees (any value accepted; 0 straight,
 45 typical chip). Spin reset to zero. Discharge, recharge after
 `charge_time`. Dribbler is released for that substep. Feedback gets a
 `kick` event for the legacy `Robots_Status`. Realism adds per-kick errors
@@ -262,10 +290,11 @@ toward the seated point `(shoot_radius, 0)` in the robot frame plus the robot
 surface velocity as the target velocity, with a force budget
 `m_ball · hold_accel · min(1, rpm / max_speed_rpm)`. If the required force to
 keep the ball seated (from the relative acceleration of the robot and the
-ball's lateral velocity) exceeds the budget, the ball slips and leaves. Ball
-spin is driven backward (`−ω_dribbler·r_roller`), which shortens a subsequent
-kick's slide phase. `glue` mode (realism `simulate_dribbling = false`) instead
-snaps the ball to the seated point and gives it the surface velocity (Sumatra
+ball's lateral velocity) exceeds the budget, the ball slips and leaves. The
+budget was fitted as the robot acceleration at ball loss, so it is the only
+holding force: the dribbler accelerates the ball's spin together with its
+velocity, which leaves no slip for the carpet to act on. `glue` mode
+(realism `simulate_dribbling = false`) instead snaps the ball to the seated point and gives it the surface velocity (Sumatra
 behaviour). `dribbler_ball_contact` feedback is the barrier test: ball centre
 within `[c2d, c2d + 0.0235]` along the heading and `±(r·sin half-angle)`
 laterally (Sumatra/TIGERs IR geometry), evaluated at reply time.
@@ -377,7 +406,11 @@ warp (`calibration_warp_stddev`, `calibration_warp_length`,
 `calibration_orientation_offset`, `calibration_orientation_warp`), the kick
 imperfections (`kick_direction_stddev`, `chip_angle_stddev`,
 `kick_speed_factor_stddev`) and `command_delay`; the extras are config-file
-only, since the ER-Force message has no room for them. Rig geometry and what a
+only, since the ER-Force message has no room for them. `command_delay` is the
+radio latency: the core queues each command per robot and the robot acts on it
+that much later, its command timeout counting from then. `realistic` (and so
+`go26`, `rc26`) uses 10 ms, an assumption for a 60 Hz nRF link until measured;
+`none` and the ER-Force presets use 0. Rig geometry and what a
 camera reports live in `VisionConfig` instead.
 
 Presets: `none`, **`realistic` (default, measured from the 2026 corpus)**,
@@ -430,8 +463,8 @@ determinism test.
   error code.
 - Errors use stable codes: `UNREADABLE`, `PARTIAL_COORD`, `VELOCITY_FORCE`,
   `TELEPORT_SAFELY_PARTIAL`, `CREATE_NOPOS_ROBOT`, `INVALID_SPEC`,
-  `UNSUPPORTED` (with message). Per-robot errors go to the owning team's
-  socket.
+  `INVALID_COMMAND`, `UNSUPPORTED` (with message). Per-robot errors go to the
+  owning team's socket.
 - Sync mode: on `SimulationSyncRequest` the loop applies `simulator_command`
   and `robot_control`, steps `round(sim_step / dt)` substeps (error if not a
   multiple), flushes the vision delay queue *as of the new time*, and answers
@@ -517,12 +550,12 @@ sensor sizes), frame-period jitter, and tuning `ball_visibility_threshold`
 to the measured 0.65 detection rate at 0.10 m.
 
 Deviations and simplifications, all deliberate:
-- `realism.command_delay` is accepted in config but not applied; commands
-  take effect at the next substep.
+- `realism.command_delay` is one fixed delay (no jitter), and its 10 ms
+  default is assumed, not measured; robot feedback is not delayed.
 - Ball–robot hull contact uses the exact Minkowski sum (rounded chord
   corners; corner hits use hull damping, not kicker damping).
 - Dribbler: forward push is rigid, only pull and lateral components consume
-  the traction budget; imparted back-spin is capped at 1 m/s contact speed;
+  the traction budget; no back-spin is modelled, held or slipping;
   a held ball may penetrate the chord by `seat_depth`; regrab has 80 %
   hysteresis. Barrier test also requires ball centre below 6 cm.
 - `by_force` movers are critically damped springs (ER-Force gains converted
@@ -530,8 +563,8 @@ Deviations and simplifications, all deliberate:
 - Robot–robot collision events fire only when the pair approaches faster
   than 2 cm/s; goal frames act as walls for robots; robots are clamped to
   the room box.
-- Spin on contact is mirrored about the contact plane and scaled by
-  `spin_retention`, not reflected with angular-momentum transfer.
+- Spin is not carried through a contact: the ball leaves it rolling, there is
+  no angular-momentum transfer.
 - Vision: robots are never occluded; positional noise is not a function of
   ball height (only `area` carries it); spurious dribbler balls skip the
   occlusion re-test; the *advertised* `camera_position_error` is still a

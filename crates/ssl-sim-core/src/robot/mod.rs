@@ -7,16 +7,28 @@ pub mod dribbler;
 pub mod drive;
 pub mod kicker;
 
+use std::collections::VecDeque;
+
 use crate::params::RobotSpecs;
 use crate::types::{rotate, MoveCommand, RobotCommand, RobotId, RobotState, SimTime, Vec2};
 
-/// Firmware-side velocity setpoint after rate limiting, robot frame.
+/// Velocity in the robot frame.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct LocalTwist {
     /// Forward [m/s].
     pub vx: f64,
     /// Left [m/s].
     pub vy: f64,
+    /// CCW [rad/s].
+    pub omega: f64,
+}
+
+/// Firmware-side velocity setpoint after rate limiting. The linear part is in
+/// the world frame, so limiting its rate of change limits true acceleration.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Setpoint {
+    /// World velocity [m/s].
+    pub vel: Vec2,
     /// CCW [rad/s].
     pub omega: f64,
 }
@@ -36,12 +48,16 @@ pub struct Robot {
     pub vel: Vec2,
     /// Angular velocity [rad/s].
     pub omega: f64,
-    /// Last received command.
+    /// Commands still on the radio link as `(due, command)`, oldest first
+    /// (`Realism::command_delay`; `World` fills and drains it). When it is full
+    /// the oldest is delivered early, so the delay shortens and none is lost.
+    pub pending: VecDeque<(SimTime, RobotCommand)>,
+    /// Command the robot is acting on.
     pub command: RobotCommand,
-    /// Sim time at which `command` was received.
+    /// Sim time at which `command` reached the robot.
     pub command_time: SimTime,
     /// Rate-limited setpoint the "firmware" is currently tracking.
-    pub setpoint: LocalTwist,
+    pub setpoint: Setpoint,
     /// Kicker charge/cooldown state.
     pub kicker: kicker::KickerState,
     /// Dribbler state.
@@ -65,9 +81,10 @@ impl Robot {
             orientation,
             vel: Vec2::ZERO,
             omega: 0.0,
+            pending: VecDeque::new(),
             command: RobotCommand::default(),
             command_time: SimTime::ZERO,
-            setpoint: LocalTwist::default(),
+            setpoint: Setpoint::default(),
             kicker: kicker::KickerState::default(),
             dribbler: dribbler::DribblerState::default(),
             force_target: None,

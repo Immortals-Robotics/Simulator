@@ -454,7 +454,7 @@ impl Runner {
                 let specs = self.world.robots().get(&id).map(|r| r.specs);
                 let core_cmd = legacy::robot_command_from_grsim(cmd, specs.as_ref());
                 if let Err(e) = self.world.set_robot_command(id, core_cmd) {
-                    tracing::debug!(error = %e, "legacy command for unknown robot");
+                    tracing::debug!(error = %e, "legacy command refused");
                 }
             }
         }

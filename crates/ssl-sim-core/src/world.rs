@@ -12,12 +12,16 @@ use crate::field::{default_formation, Division, FieldGeometry, WallSegment};
 use crate::params::{Realism, RobotSpecs, SimConfig};
 use crate::physics;
 use crate::rng::{normal, Rngs};
-use crate::robot::Robot;
+use crate::robot::{drive, Robot, Setpoint};
 use crate::types::{
     BallState, Event, RobotCommand, RobotId, RobotState, SimError, SimTime, Team, TeleportBall,
     TeleportRobot, Vec2, Vec3,
 };
 use crate::vision::{VisionModel, VisionOutput};
+
+/// Most commands one robot can have on the radio link; beyond that the oldest
+/// is delivered early.
+const MAX_PENDING_COMMANDS: usize = 64;
 
 /// Ground truth of the whole world at one instant.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,7 +60,13 @@ impl World {
     }
 
     /// Create a world with explicit field geometry.
-    pub fn with_field(config: SimConfig, division: Division, field: FieldGeometry) -> Self {
+    ///
+    /// The realism's `simulate_dribbling` decides the dribbler mode of both
+    /// teams, as in [`World::set_realism`].
+    pub fn with_field(mut config: SimConfig, division: Division, field: FieldGeometry) -> Self {
+        let glue = !config.realism.simulate_dribbling;
+        config.blue_specs.dribbler.glue = glue;
+        config.yellow_specs.dribbler.glue = glue;
         let walls = field.walls(config.wall_height);
         let rngs = Rngs::from_seed(config.seed);
         let vision = VisionModel::new(config.vision.clone(), config.realism.clone(), &field);
@@ -191,6 +201,7 @@ impl World {
     /// Advance exactly one substep.
     pub fn step(&mut self) {
         let dt = self.config.substep;
+        self.deliver_commands();
         physics::step_robots(
             &mut self.robots,
             &self.field,
@@ -205,6 +216,7 @@ impl World {
             &self.field,
             &self.walls,
             &self.config,
+            self.time,
             &mut self.rngs,
             &mut self.events,
         );
@@ -218,6 +230,19 @@ impl World {
             &self.config.ball,
             &mut self.rngs,
         );
+    }
+
+    /// Hand every robot the queued commands that have reached it by now.
+    fn deliver_commands(&mut self) {
+        for robot in self.robots.values_mut() {
+            while let Some(&(due, command)) = robot.pending.front() {
+                if due > self.time {
+                    break;
+                }
+                robot.pending.pop_front();
+                robot.set_command(command, due);
+            }
+        }
     }
 
     /// Advance by `duration`, which must be a whole number of substeps.
@@ -244,17 +269,37 @@ impl World {
 
     // ----- control -----
 
-    /// Store a robot command (replacement semantics).
+    /// Send a robot command (replacement semantics). It reaches the robot after
+    /// `realism.command_delay`, or right away when that is zero. A command with a
+    /// NaN or infinite number is refused and changes nothing.
     pub fn set_robot_command(
         &mut self,
         id: RobotId,
         command: RobotCommand,
     ) -> Result<(), SimError> {
-        let now = self.time;
-        self.robots
-            .get_mut(&id)
-            .map(|r| r.set_command(command, now))
-            .ok_or(SimError::UnknownRobot(id))
+        let delay = SimTime::from_secs_f64(self.config.realism.command_delay);
+        let due = self.time.plus(delay);
+        let robot = self.robots.get_mut(&id).ok_or(SimError::UnknownRobot(id))?;
+        if !command.is_finite() {
+            return Err(SimError::InvalidCommand(format!("{id}: {command:?}")));
+        }
+        // After the delay was shortened, older commands can still be due later
+        // than this one; they are obsolete.
+        while robot.pending.back().is_some_and(|&(t, _)| t > due) {
+            robot.pending.pop_back();
+        }
+        if delay == SimTime::ZERO {
+            robot.pending.clear();
+            robot.set_command(command, due);
+            return Ok(());
+        }
+        if robot.pending.len() == MAX_PENDING_COMMANDS {
+            if let Some((due, oldest)) = robot.pending.pop_front() {
+                robot.set_command(oldest, due);
+            }
+        }
+        robot.pending.push_back((due, command));
+        Ok(())
     }
 
     /// Teleport / push the ball.
@@ -324,7 +369,10 @@ impl World {
         }
         if let Some(v) = req.velocity {
             robot.vel = v;
-            robot.setpoint = robot.local_velocity();
+            robot.setpoint = Setpoint {
+                vel: v,
+                omega: robot.omega,
+            };
         }
         if let Some(w) = req.angular_velocity {
             robot.omega = w;
@@ -336,8 +384,10 @@ impl World {
 
     /// Update specs of one robot (must exist), keeping its state. The robot's
     /// dribbler holding draw keeps its deviation from the (possibly new) mean.
-    pub fn set_robot_specs(&mut self, id: RobotId, specs: RobotSpecs) -> Result<(), SimError> {
+    /// The realism, not `specs`, decides the dribbler mode.
+    pub fn set_robot_specs(&mut self, id: RobotId, mut specs: RobotSpecs) -> Result<(), SimError> {
         validate_specs(&specs)?;
+        specs.dribbler.glue = !self.config.realism.simulate_dribbling;
         match self.robots.get_mut(&id) {
             Some(r) => {
                 let deviation = r.hold_accel_actual - r.specs.dribbler.hold_accel;
@@ -351,8 +401,10 @@ impl World {
     }
 
     /// Update the default specs for a team (used for robots created later).
-    pub fn set_default_specs(&mut self, team: Team, specs: RobotSpecs) -> Result<(), SimError> {
+    /// The realism, not `specs`, decides the dribbler mode.
+    pub fn set_default_specs(&mut self, team: Team, mut specs: RobotSpecs) -> Result<(), SimError> {
         validate_specs(&specs)?;
+        specs.dribbler.glue = !self.config.realism.simulate_dribbling;
         match team {
             Team::Blue => self.config.blue_specs = specs,
             Team::Yellow => self.config.yellow_specs = specs,
@@ -360,7 +412,8 @@ impl World {
         Ok(())
     }
 
-    /// Replace the realism config (vision and dribbler mode).
+    /// Replace the realism config (vision, dribbler mode, and the delay of
+    /// commands sent from now on).
     pub fn set_realism(&mut self, realism: Realism) {
         let glue = !realism.simulate_dribbling;
         for r in self.robots.values_mut() {
@@ -459,7 +512,9 @@ fn validate_specs(s: &RobotSpecs) -> Result<(), SimError> {
         && s.center_to_dribbler < s.radius
         && s.dribbler_width > 0.0
         && s.limits.vel_absolute_max > 0.0
-        && s.limits.vel_angular_max > 0.0;
+        && s.limits.vel_angular_max > 0.0
+        && s.drive.wheel_mount_radius > 0.0
+        && drive::wheels_span_all_axes(s);
     if ok {
         Ok(())
     } else {
@@ -551,6 +606,28 @@ mod tests {
             world.drain_vision();
         }
         kicks
+    }
+
+    #[test]
+    fn specs_whose_wheels_cannot_drive_every_axis_are_rejected() {
+        let mut world = seeded(1);
+        let good = world.default_specs(Team::Blue);
+        let mut no_radius = good;
+        no_radius.drive.wheel_mount_radius = 0.0;
+        let mut same_angles = good;
+        same_angles.wheel_angles.front_left = good.wheel_angles.front_right;
+        same_angles.wheel_angles.back_left = good.wheel_angles.front_right;
+        same_angles.wheel_angles.back_right = good.wheel_angles.front_right;
+        let mut nan_angle = good;
+        nan_angle.wheel_angles.front_left = f64::NAN;
+        for specs in [no_radius, same_angles, nan_angle] {
+            assert!(matches!(
+                world.set_robot_specs(RobotId::new(Team::Blue, 0), specs),
+                Err(SimError::InvalidSpec(_))
+            ));
+            assert!(world.set_default_specs(Team::Blue, specs).is_err());
+        }
+        world.set_default_specs(Team::Blue, good).unwrap();
     }
 
     #[test]

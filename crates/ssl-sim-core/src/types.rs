@@ -147,6 +147,31 @@ pub struct RobotCommand {
     pub dribbler_rpm: Option<f64>,
 }
 
+impl RobotCommand {
+    /// True if no number in the command is NaN or infinite.
+    pub fn is_finite(&self) -> bool {
+        let movement = match self.movement {
+            None => [0.0; 4],
+            Some(MoveCommand::LocalVelocity {
+                forward,
+                left,
+                angular,
+            }) => [forward, left, angular, 0.0],
+            Some(MoveCommand::GlobalVelocity { x, y, angular }) => [x, y, angular, 0.0],
+            Some(MoveCommand::WheelVelocity {
+                front_right,
+                back_right,
+                back_left,
+                front_left,
+            }) => [front_right, back_right, back_left, front_left],
+        };
+        movement.iter().all(|v| v.is_finite())
+            && self.kick_speed.is_none_or(f64::is_finite)
+            && self.kick_angle_deg.is_finite()
+            && self.dribbler_rpm.is_none_or(f64::is_finite)
+    }
+}
+
 /// Ball teleport request (protocol `TeleportBall`). All positions are metres.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct TeleportBall {
@@ -279,6 +304,9 @@ pub enum SimError {
     /// Robot specs failed validation.
     #[error("INVALID_SPEC: {0}")]
     InvalidSpec(String),
+    /// A robot command holds a NaN or infinite number.
+    #[error("INVALID_COMMAND: {0}")]
+    InvalidCommand(String),
     /// Feature not supported by this simulator.
     #[error("UNSUPPORTED: {0}")]
     Unsupported(String),
@@ -299,6 +327,7 @@ impl SimError {
             SimError::TeleportSafelyPartial(_) => "TELEPORT_SAFELY_PARTIAL",
             SimError::CreateNoPosRobot(_) => "CREATE_NOPOS_ROBOT",
             SimError::InvalidSpec(_) => "INVALID_SPEC",
+            SimError::InvalidCommand(_) => "INVALID_COMMAND",
             SimError::Unsupported(_) => "UNSUPPORTED",
             SimError::UnknownRobot(_) => "UNKNOWN_ROBOT",
             SimError::InvalidStep(_) => "INVALID_STEP",

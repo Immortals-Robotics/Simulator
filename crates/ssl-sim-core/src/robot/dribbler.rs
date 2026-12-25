@@ -1,6 +1,6 @@
 //! Dribbler: traction model that pulls the ball to the seated point with a
-//! bounded force, imparts back-spin, and releases (slips) when the required
-//! force exceeds the budget. Optional "glue" mode snaps the ball instead.
+//! bounded force and releases (slips) when the required force exceeds the
+//! budget. Optional "glue" mode snaps the ball instead.
 //!
 //! OWNER: math agent.
 //!
@@ -15,12 +15,15 @@
 //! component are traction and are limited to `hold_accel_actual * fraction`
 //! (`Robot::hold_accel_actual`, the per-robot draw around `hold_accel`). When
 //! the ball was held and the traction demand exceeds the budget, the ball
-//! slips: only the budget is applied and `holding` drops. Back-spin is set
-//! to `surface_vel - heading * min(fraction * omega_max * roller_radius,
-//! MAX_BACKSPIN)`; the cap keeps a released ball from darting back into the
-//! robot at unrealistic speed (the slide model turns back-spin into a
-//! `acc_slide` pull toward the robot for as long as the slip lasts, which is
-//! what keeps a real ball in the mouth).
+//! slips: only the budget is applied and `holding` drops.
+//!
+//! The budget was fitted as the robot acceleration at ball loss, so it already
+//! contains whatever the roller and the carpet do together, and must be the
+//! only holding force. The ball model turns any slip between `spin` and `vel`
+//! into carpet friction, so the dribbler accelerates `spin` along with `vel`
+//! and creates no slip, whether it is holding or slipping. (Setting `spin` to
+//! the seat velocity would not do: a slipping ball moves at another velocity,
+//! and the carpet would add up to `acc_slide` toward the robot.)
 
 use crate::params::BallParams;
 use crate::robot::Robot;
@@ -28,8 +31,6 @@ use crate::types::{BallState, Vec2};
 
 /// Horizon [s] over which the ball is brought to the seated point.
 const HORIZON: f64 = 0.02;
-/// Cap on the imparted back-spin [m/s of contact-point speed].
-const MAX_BACKSPIN: f64 = 1.0;
 /// Fraction of the budget below which a slipping ball is re-grabbed.
 const REGRAB_FRACTION: f64 = 0.8;
 /// Ball centre height limit for mouth-zone / barrier tests [m] above the floor.
@@ -117,12 +118,8 @@ pub fn apply(
         return DribbleOutcome::NONE;
     }
     let specs = robot.specs;
-    let heading = robot.heading();
     let seat = seat_point(robot);
     let u = robot.surface_velocity(seat);
-    let omega_max = specs.dribbler.max_speed_rpm * std::f64::consts::TAU / 60.0;
-    let backspin = (state.fraction * omega_max * specs.dribbler.roller_radius).min(MAX_BACKSPIN);
-    let spin_target = u - heading * backspin;
 
     if specs.dribbler.glue {
         ball.pos.x = seat.x;
@@ -131,7 +128,7 @@ pub fn apply(
         ball.vel.x = u.x;
         ball.vel.y = u.y;
         ball.vel.z = 0.0;
-        ball.spin = spin_target;
+        ball.spin = u;
         robot.dribbler.holding = true;
         return DribbleOutcome {
             holding: true,
@@ -170,9 +167,11 @@ pub fn apply(
     if ball.vel.z < 0.0 {
         ball.vel.z = 0.0;
     }
-    // Back-spin from the roller (only while it has grip on the ball).
-    if holding {
-        ball.spin = spin_target;
+    // The force moves a rolling ball, so the spin follows and no slip appears
+    // that the carpet would answer with a force of its own. In the air the
+    // spin stays: the chip model reads it (a kicked ball has none).
+    if ball.pos.z <= params.radius + 1e-6 {
+        ball.spin += accel * dt;
     }
     robot.dribbler.holding = holding;
     DribbleOutcome {
@@ -279,7 +278,7 @@ mod tests {
     }
 
     #[test]
-    fn held_ball_tracks_seat_and_gets_backspin() {
+    fn held_ball_tracks_seat_and_rolls_with_it() {
         let params = BallParams::default();
         let mut r = robot();
         r.vel = Vec2::new(1.0, 0.0);
@@ -287,6 +286,7 @@ mod tests {
         let mut ball = seated_ball(&r, &params);
         let u0 = r.surface_velocity(seat_point(&r));
         ball.vel = Vec3::new(u0.x, u0.y, 0.0);
+        ball.spin = u0;
         let dt = 0.001;
         for i in 0..500 {
             r.pos += r.vel * dt;
@@ -299,9 +299,8 @@ mod tests {
         let seat = seat_point(&r);
         assert!((ball.pos_xy() - seat).length() < 0.002);
         assert!(barrier_interrupted(&r, &ball));
-        let backspin = ball.spin - r.surface_velocity(seat);
-        assert!(backspin.dot(r.heading()) < -0.5);
-        assert!(backspin.length() <= MAX_BACKSPIN + 1e-9);
+        // the dribbler added no slip: the ball rolls
+        assert!((ball.spin - ball.vel_xy()).length() < 1e-9);
     }
 
     #[test]

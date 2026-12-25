@@ -80,7 +80,6 @@ ball_kicker_normal = 0.8
 ball_kicker_tangent = 0.4
 ball_wall_normal = 0.5
 ball_wall_tangent = 0.0
-spin_retention = 0.6
 robot_robot_restitution = 0.2
 robot_robot_friction = 0.1
 robot_wall_restitution = 0.1
@@ -137,9 +136,12 @@ model = "wheels"
 wheel_radius = 0.027
 wheel_mount_radius = 0.0875
 max_wheel_speed = 5.0
-max_wheel_force = 6.0
-velocity_gain = 60.0
-mu_drive = 0.8
+# Motor force [N] and traction coefficient per wheel; inferred so that the
+# measured brake limits are reachable in every direction, not fitted.
+max_wheel_force = 8.0
+# How fast the body follows the limited setpoint [s], per axis.
+velocity_time_constant = 0.02
+mu_drive = 1.2
 mu_lateral = 0.05
 coast_decel = 8.0
 coast_angular_decel = 50.0
@@ -163,10 +165,9 @@ max_speed_rpm = 10000.0
 hold_accel = 3.0
 hold_accel_stddev = 1.0
 hold_accel_min = 1.5
-roller_radius = 0.007
 seat_depth = 0.0
-# true = perfect "glue" mode. The erforce_rc2021 realism preset turns this on
-# via simulate_dribbling = false.
+# true = perfect "glue" mode. Always overridden by the realism: set
+# simulate_dribbling = false there (as the erforce_rc2021 preset does).
 glue = false
 
 [yellow_specs]
@@ -196,9 +197,9 @@ model = "wheels"
 wheel_radius = 0.027
 wheel_mount_radius = 0.0875
 max_wheel_speed = 5.0
-max_wheel_force = 6.0
-velocity_gain = 60.0
-mu_drive = 0.8
+max_wheel_force = 8.0
+velocity_time_constant = 0.02
+mu_drive = 1.2
 mu_lateral = 0.05
 coast_decel = 8.0
 coast_angular_decel = 50.0
@@ -216,7 +217,6 @@ max_speed_rpm = 10000.0
 hold_accel = 3.0
 hold_accel_stddev = 1.0
 hold_accel_min = 1.5
-roller_radius = 0.007
 seat_depth = 0.0
 glue = false
 
@@ -409,6 +409,7 @@ calibration_orientation_warp = 0.02
 kick_direction_stddev = 0.04363323129985824   # 2.5 deg
 chip_angle_stddev = 0.10471975511965978       # 6.0 deg
 kick_speed_factor_stddev = 0.1
-# Fixed delay on incoming robot commands [s]. NOT IMPLEMENTED YET: the net
-# layer applies commands at the next substep regardless of this value.
-command_delay = 0.0
+# Radio latency [s]: a robot acts on a command this long after it was received.
+# 10 ms is an assumption for a 60 Hz nRF link, not a measurement; 0 = act on
+# the next substep.
+command_delay = 0.01
