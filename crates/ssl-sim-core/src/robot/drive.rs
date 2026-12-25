@@ -8,10 +8,15 @@
 //! mount radius `R`, wheel surface speed for a local twist `(vx, vy, omega)` is
 //! `u_i = -vx sin(phi_i) + vy cos(phi_i) + R omega`. Forward kinematics is the
 //! least-squares inverse (normal equations).
+//!
+//! The limiter works on a world-frame velocity, the wheels on the robot-frame
+//! twist it rotates to. Velocity control is one first-order lag per body axis,
+//! as a robot with wheel integrators or a gyro loop behaves, not a per-wheel
+//! gain: with unevenly spaced wheels that would couple sideways into yaw.
 
-use crate::params::{DriveModel, RobotSpecs};
-use crate::robot::{LocalTwist, Robot};
-use crate::types::{wrap_angle, Vec2};
+use crate::params::{DriveModel, RobotLimits, RobotSpecs};
+use crate::robot::{LocalTwist, Robot, Setpoint};
+use crate::types::{rotate, wrap_angle, Vec2};
 use crate::GRAVITY;
 
 /// Lateral (roller-axis) slip speed [m/s] over which the roller friction
@@ -22,63 +27,63 @@ const FORCE_MOVER_GAIN: f64 = (1.0 / 6.0) / 0.005;
 /// Acceleration cap of the `by_force` mover [m/s^2].
 const FORCE_MOVER_MAX_ACCEL: f64 = 20.0;
 
-/// Rate-limit `setpoint` toward `target` by the firmware limits over `dt`,
-/// then clamp to the velocity limits. `target == None` means motors off: decay
-/// toward zero with the coast decelerations. Returns the new setpoint.
+/// Acceleration limit [m/s^2] for a velocity change along `dv` at velocity
+/// `vel`: the speed-up limit unless `dv` opposes `vel`, the brake limit when it
+/// opposes it head-on, and in between the half ellipse joining the two. A jump
+/// at 90 degrees instead would let a robot on a circle, whose acceleration is
+/// always at 90 degrees, flicker between both limits.
+fn linear_limit(dv: Vec2, vel: Vec2, lim: &RobotLimits) -> f64 {
+    let speedup = lim.acc_speedup_absolute_max.max(1e-9);
+    let brake = lim.acc_brake_absolute_max.max(1e-9);
+    // Cosine of the angle between `dv` and straight braking.
+    let cos = -dv.normalize_or_zero().dot(vel.normalize_or_zero());
+    if cos <= 0.0 {
+        return speedup;
+    }
+    let sin = (1.0 - cos * cos).max(0.0).sqrt();
+    (cos / brake).hypot(sin / speedup).recip()
+}
+
+/// Rate-limit `setpoint` toward the commanded local twist `target` over `dt`,
+/// then clamp to the velocity limits. The linear part is limited in the world
+/// frame (`orientation` rotates the target), so the limits bound the true
+/// acceleration whether or not the robot turns. A change that opposes the
+/// current setpoint uses the brake limit, any other the speed-up limit (see
+/// `linear_limit` for oblique changes). `target == None`
+/// means motors off: decay toward zero with the coast decelerations.
 pub fn limit_setpoint(
-    setpoint: LocalTwist,
+    setpoint: Setpoint,
     target: Option<LocalTwist>,
+    orientation: f64,
     specs: &RobotSpecs,
     dt: f64,
-) -> LocalTwist {
+) -> Setpoint {
     let lim = &specs.limits;
-    let sp_xy = Vec2::new(setpoint.vx, setpoint.vy);
-    let (tgt_xy, tgt_w, acc_xy, acc_w) = match target {
+    let (dv, domega, acc, acc_angular) = match target {
         Some(t) => {
-            let tgt_xy = Vec2::new(t.vx, t.vy);
-            let speeding_up = tgt_xy.length_squared() > sp_xy.length_squared();
-            let acc_xy = if speeding_up {
-                lim.acc_speedup_absolute_max
-            } else {
-                lim.acc_brake_absolute_max
-            };
-            let acc_w = if t.omega.abs() > setpoint.omega.abs() {
-                lim.acc_speedup_angular_max
-            } else {
+            let dv = rotate(Vec2::new(t.vx, t.vy), orientation) - setpoint.vel;
+            let domega = t.omega - setpoint.omega;
+            let acc = linear_limit(dv, setpoint.vel, lim);
+            let acc_angular = if domega * setpoint.omega < 0.0 {
                 lim.acc_brake_angular_max
+            } else {
+                lim.acc_speedup_angular_max
             };
-            (tgt_xy, t.omega, acc_xy, acc_w)
+            (dv, domega, acc, acc_angular)
         }
         None => (
-            Vec2::ZERO,
-            0.0,
+            -setpoint.vel,
+            -setpoint.omega,
             specs.drive.coast_decel,
             specs.drive.coast_angular_decel,
         ),
     };
-    let dv = tgt_xy - sp_xy;
-    let max_dv = acc_xy.max(0.0) * dt;
-    let mut xy = if dv.length() <= max_dv {
-        tgt_xy
-    } else {
-        sp_xy + dv.normalize() * max_dv
-    };
-    let dw = tgt_w - setpoint.omega;
-    let max_dw = acc_w.max(0.0) * dt;
-    let mut w = if dw.abs() <= max_dw {
-        tgt_w
-    } else {
-        setpoint.omega + dw.signum() * max_dw
-    };
-
-    if xy.length() > lim.vel_absolute_max {
-        xy = xy.normalize() * lim.vel_absolute_max;
-    }
-    w = w.clamp(-lim.vel_angular_max, lim.vel_angular_max);
-    LocalTwist {
-        vx: xy.x,
-        vy: xy.y,
-        omega: w,
+    let max_domega = acc_angular.max(0.0) * dt;
+    let vel = setpoint.vel + dv.clamp_length_max(acc.max(0.0) * dt);
+    let omega = setpoint.omega + domega.clamp(-max_domega, max_domega);
+    Setpoint {
+        vel: vel.clamp_length_max(lim.vel_absolute_max),
+        omega: omega.clamp(-lim.vel_angular_max, lim.vel_angular_max),
     }
 }
 
@@ -95,26 +100,42 @@ pub fn inverse_kinematics(twist: LocalTwist, specs: &RobotSpecs) -> [f64; 4] {
 
 /// Least-squares local twist for wheel surface speeds (protocol wheel order).
 pub fn forward_kinematics(wheels: [f64; 4], specs: &RobotSpecs) -> LocalTwist {
-    let r = specs.drive.wheel_mount_radius;
-    // Normal equations A^T A x = A^T u with rows a_i = (-sin phi, cos phi, R).
-    let mut ata = [[0.0f64; 3]; 3];
+    // Normal equations A^T A x = A^T u.
+    let rows = wheel_rows(specs);
     let mut atu = [0.0f64; 3];
-    for (u, phi) in wheels.iter().zip(specs.wheel_angles.as_array()) {
-        let (s, c) = phi.sin_cos();
-        let a = [-s, c, r];
+    for (a, u) in rows.iter().zip(wheels) {
         for i in 0..3 {
-            for j in 0..3 {
-                ata[i][j] += a[i] * a[j];
-            }
             atu[i] += a[i] * u;
         }
     }
-    let x = solve3(ata, atu).unwrap_or([0.0; 3]);
+    let x = solve3(gram(&rows), atu).unwrap_or([0.0; 3]);
     LocalTwist {
         vx: x[0],
         vy: x[1],
         omega: x[2],
     }
+}
+
+/// Rows `(-sin phi, cos phi, R)` of the wheel matrix `A`: `A twist` is the
+/// wheel surface speeds, `A^T forces` the body wrench.
+fn wheel_rows(specs: &RobotSpecs) -> [[f64; 3]; 4] {
+    specs.wheel_angles.as_array().map(|phi| {
+        let (s, c) = phi.sin_cos();
+        [-s, c, specs.drive.wheel_mount_radius]
+    })
+}
+
+/// `A^T A`.
+fn gram(rows: &[[f64; 3]; 4]) -> [[f64; 3]; 3] {
+    let mut out = [[0.0f64; 3]; 3];
+    for a in rows {
+        for i in 0..3 {
+            for j in 0..3 {
+                out[i][j] += a[i] * a[j];
+            }
+        }
+    }
+    out
 }
 
 /// Solve a 3x3 linear system by Gaussian elimination with partial pivoting.
@@ -152,37 +173,47 @@ fn solve3(mut a: [[f64; 3]; 3], mut b: [f64; 3]) -> Option<[f64; 3]> {
 }
 
 /// Body force [N] (world frame) and torque [N m] produced by the wheels when
-/// tracking `setpoint` from the robot's current velocity, including motor force
-/// caps and anisotropic traction limits.
-pub fn wheel_wrench(robot: &Robot, setpoint: LocalTwist) -> (Vec2, f64) {
+/// tracking the robot-frame twist `target` from the robot's current velocity.
+///
+/// The twist error asks for the wrench that removes it with the time constant
+/// `velocity_time_constant`; the minimum-norm wheel forces `A (A^T A)^-1 w`
+/// deliver exactly that wrench, so the three axes do not disturb each other
+/// until a wheel reaches its motor force or traction limit.
+pub fn wheel_wrench(robot: &Robot, target: LocalTwist, dt: f64) -> (Vec2, f64) {
     let specs = &robot.specs;
     let drive = &specs.drive;
     let actual = robot.local_velocity();
-    let u_actual = inverse_kinematics(actual, specs);
-    let mut u_target = inverse_kinematics(setpoint, specs);
     let u_max = drive.max_wheel_speed.max(0.0);
-    for u in &mut u_target {
-        *u = u.clamp(-u_max, u_max);
+    let mut u_error = inverse_kinematics(target, specs);
+    for (u, u_actual) in u_error.iter_mut().zip(inverse_kinematics(actual, specs)) {
+        *u = u.clamp(-u_max, u_max) - u_actual;
     }
+    let error = forward_kinematics(u_error, specs);
+    // A time constant below the step would overshoot.
+    let rate = 1.0 / drive.velocity_time_constant.max(dt);
+    let wrench = [
+        specs.mass * error.vx * rate,
+        specs.mass * error.vy * rate,
+        specs.inertia() * error.omega * rate,
+    ];
+    let rows = wheel_rows(specs);
+    let x = solve3(gram(&rows), wrench).unwrap_or([0.0; 3]);
+
     let normal = specs.mass * GRAVITY / 4.0;
     let f_traction = drive.mu_drive.max(0.0) * normal;
     let f_lateral_max = drive.mu_lateral.max(0.0) * normal;
-    let f_max = drive.max_wheel_force.max(0.0);
-    let mount = drive.wheel_mount_radius;
+    let f_max = drive.max_wheel_force.max(0.0).min(f_traction);
 
     let mut force = Vec2::ZERO;
     let mut torque = 0.0;
-    for (i, phi) in specs.wheel_angles.as_array().into_iter().enumerate() {
-        let (s, c) = phi.sin_cos();
-        let tangent = Vec2::new(-s, c);
-        let radial = Vec2::new(c, s);
-        let f_drive = (drive.velocity_gain * (u_target[i] - u_actual[i]))
-            .clamp(-f_max, f_max)
-            .clamp(-f_traction, f_traction);
-        let v_lat = actual.vx * c + actual.vy * s;
+    for a in rows {
+        let tangent = Vec2::new(a[0], a[1]);
+        let radial = Vec2::new(a[1], -a[0]);
+        let f_drive = (a[0] * x[0] + a[1] * x[1] + a[2] * x[2]).clamp(-f_max, f_max);
+        let v_lat = actual.vx * radial.x + actual.vy * radial.y;
         let f_lat = -f_lateral_max * (v_lat / LATERAL_REG_SPEED).clamp(-1.0, 1.0);
         force += tangent * f_drive + radial * f_lat;
-        torque += mount * f_drive;
+        torque += a[2] * f_drive;
     }
     (robot.to_world(force), torque)
 }
@@ -204,33 +235,32 @@ pub fn force_mover_accel(robot: &Robot) -> Vec2 {
 }
 
 /// Advance the robot's pose and velocity by `dt` using its drive model:
-/// `Wheels` integrates the wheel wrench plus any `by_force` mover with
-/// semi-implicit Euler; `Ideal` sets the velocity to the setpoint (world
-/// frame) and integrates the pose. While a `by_force` target is active the
-/// motors are off and only the mover acts (in both modes).
-pub fn integrate(robot: &mut Robot, setpoint: LocalTwist, external_force: Vec2, dt: f64) {
+/// `Wheels` integrates the wheel wrench with semi-implicit Euler; `Ideal` sets
+/// the velocity to `robot.setpoint`. While a `by_force` target is active the
+/// motors are off in both modes: only the mover acts and the spin coasts down.
+pub fn integrate(robot: &mut Robot, external_force: Vec2, dt: f64) {
     let mass = robot.specs.mass.max(1e-6);
-    let inertia = robot.specs.inertia().max(1e-9);
-    let mover = force_mover_accel(robot);
-    let pushed = robot.force_target.is_some();
-    match robot.specs.drive.model {
-        DriveModel::Wheels => {
-            let (force, torque) = if pushed {
-                (Vec2::ZERO, 0.0)
-            } else {
-                wheel_wrench(robot, setpoint)
-            };
-            let accel = (force + external_force) / mass + mover;
-            robot.vel += accel * dt;
-            robot.omega += torque / inertia * dt;
-        }
-        DriveModel::Ideal => {
-            if pushed {
-                robot.vel += (external_force / mass + mover) * dt;
-            } else {
-                robot.vel = robot.to_world(Vec2::new(setpoint.vx, setpoint.vy))
-                    + external_force / mass * dt;
-                robot.omega = setpoint.omega;
+    let external = external_force / mass;
+    if robot.force_target.is_some() {
+        robot.vel += (external + force_mover_accel(robot)) * dt;
+        let max_domega = robot.specs.drive.coast_angular_decel.max(0.0) * dt;
+        robot.omega -= robot.omega.clamp(-max_domega, max_domega);
+    } else {
+        match robot.specs.drive.model {
+            DriveModel::Wheels => {
+                let v = robot.to_local(robot.setpoint.vel);
+                let target = LocalTwist {
+                    vx: v.x,
+                    vy: v.y,
+                    omega: robot.setpoint.omega,
+                };
+                let (force, torque) = wheel_wrench(robot, target, dt);
+                robot.vel += (force / mass + external) * dt;
+                robot.omega += torque / robot.specs.inertia().max(1e-9) * dt;
+            }
+            DriveModel::Ideal => {
+                robot.vel = robot.setpoint.vel + external * dt;
+                robot.omega = robot.setpoint.omega;
             }
         }
     }
@@ -316,35 +346,34 @@ mod tests {
             vy: 0.0,
             omega: 10.0,
         });
-        let mut sp = LocalTwist::default();
+        let mut sp = Setpoint::default();
         let mut t = 0.0;
         while t < 1.0 {
-            let next = limit_setpoint(sp, target, &specs, dt);
-            let a = (Vec2::new(next.vx, next.vy) - Vec2::new(sp.vx, sp.vy)).length() / dt;
+            let next = limit_setpoint(sp, target, 0.0, &specs, dt);
+            let a = (next.vel - sp.vel).length() / dt;
             assert!(a <= specs.limits.acc_speedup_absolute_max + 1e-9);
             let aw = (next.omega - sp.omega).abs() / dt;
             assert!(aw <= specs.limits.acc_speedup_angular_max + 1e-9);
             sp = next;
             t += dt;
         }
-        assert!((sp.vx - 3.0).abs() < 1e-9 && (sp.omega - 10.0).abs() < 1e-9);
+        assert!((sp.vel.x - 3.0).abs() < 1e-9 && (sp.omega - 10.0).abs() < 1e-9);
         // time to reach 3 m/s is 3 / acc_speedup (0.857 s at the measured 3.5 m/s^2)
-        let mut sp2 = LocalTwist::default();
+        let mut sp2 = Setpoint::default();
         let mut n = 0;
-        while (sp2.vx - 3.0).abs() > 1e-9 {
-            sp2 = limit_setpoint(sp2, target, &specs, dt);
+        while (sp2.vel.x - 3.0).abs() > 1e-9 {
+            sp2 = limit_setpoint(sp2, target, 0.0, &specs, dt);
             n += 1;
         }
         let expected = 3.0 / specs.limits.acc_speedup_absolute_max;
         assert!((n as f64 * dt - expected).abs() < 2.0 * dt);
         // braking uses the brake limit
-        let next = limit_setpoint(sp, Some(LocalTwist::default()), &specs, dt);
-        assert!((sp.vx - next.vx - specs.limits.acc_brake_absolute_max * dt).abs() < 1e-9);
+        let next = limit_setpoint(sp, Some(LocalTwist::default()), 0.0, &specs, dt);
+        assert!((sp.vel.x - next.vel.x - specs.limits.acc_brake_absolute_max * dt).abs() < 1e-9);
         // velocity clamp
         let fast = limit_setpoint(
-            LocalTwist {
-                vx: specs.limits.vel_absolute_max - 0.1,
-                vy: 0.0,
+            Setpoint {
+                vel: Vec2::new(specs.limits.vel_absolute_max - 0.1, 0.0),
                 omega: specs.limits.vel_angular_max - 0.01,
             },
             Some(LocalTwist {
@@ -352,35 +381,36 @@ mod tests {
                 vy: 0.0,
                 omega: 50.0,
             }),
+            0.0,
             &specs,
             0.1,
         );
-        assert!((fast.vx - specs.limits.vel_absolute_max).abs() < 1e-12);
+        assert!((fast.vel.x - specs.limits.vel_absolute_max).abs() < 1e-12);
         assert!((fast.omega - specs.limits.vel_angular_max).abs() < 1e-12);
         // coast toward zero with no target
         let coast = limit_setpoint(
-            LocalTwist {
-                vx: 1.0,
-                vy: 0.0,
+            Setpoint {
+                vel: Vec2::new(1.0, 0.0),
                 omega: 5.0,
             },
             None,
+            0.0,
             &specs,
             dt,
         );
-        assert!((coast.vx - (1.0 - specs.drive.coast_decel * dt)).abs() < 1e-12);
+        assert!((coast.vel.x - (1.0 - specs.drive.coast_decel * dt)).abs() < 1e-12);
         assert!((coast.omega - (5.0 - specs.drive.coast_angular_decel * dt)).abs() < 1e-12);
         let stopped = limit_setpoint(
-            LocalTwist {
-                vx: 0.001,
-                vy: 0.0,
+            Setpoint {
+                vel: Vec2::new(0.001, 0.0),
                 omega: 0.01,
             },
             None,
+            0.0,
             &specs,
             dt,
         );
-        assert_eq!(stopped, LocalTwist::default());
+        assert_eq!(stopped, Setpoint::default());
     }
 
     /// Drive the robot through the limiter + wheel model for `duration` toward a
@@ -391,9 +421,8 @@ mod tests {
         let mut hist = Vec::new();
         let mut t = 0.0;
         while t < duration {
-            r.setpoint = limit_setpoint(r.setpoint, Some(target), &r.specs, dt);
-            let sp = r.setpoint;
-            integrate(&mut r, sp, Vec2::ZERO, dt);
+            r.setpoint = limit_setpoint(r.setpoint, Some(target), r.orientation, &r.specs, dt);
+            integrate(&mut r, Vec2::ZERO, dt);
             hist.push(r.local_velocity());
             t += dt;
         }
@@ -426,7 +455,8 @@ mod tests {
             assert!(h.vx >= prev - 1e-6, "oscillation");
             prev = h.vx;
         }
-        assert!((r.local_velocity().vx - 1.0).abs() < 0.005);
+        // the lag behind the setpoint holds the force against the roller drag
+        assert!((r.local_velocity().vx - 1.0).abs() < 0.01);
         assert!(r.orientation.abs() < 0.02);
     }
 
@@ -463,14 +493,10 @@ mod tests {
         // Bypass the firmware limiter: 4 m/s lateral setpoint from rest.
         let mut r = robot();
         let dt = 0.001;
-        let sp = LocalTwist {
-            vx: 0.0,
-            vy: 4.0,
-            omega: 0.0,
-        };
-        integrate(&mut r, sp, Vec2::ZERO, dt);
+        r.setpoint.vel = Vec2::new(0.0, 4.0);
+        integrate(&mut r, Vec2::ZERO, dt);
         let a = r.vel.y / dt;
-        let commanded = r.specs.drive.velocity_gain * 4.0 * 4.0 / r.specs.mass; // unbounded P demand
+        let commanded = 4.0 / r.specs.drive.velocity_time_constant; // without wheel limits
         assert!(a > 0.0);
         assert!(a < commanded);
         // traction cap: |F_i| <= mu * m g / 4 per wheel
@@ -494,12 +520,11 @@ mod tests {
         let mut r = robot();
         r.specs.drive.model = DriveModel::Ideal;
         r.orientation = std::f64::consts::FRAC_PI_2;
-        let sp = LocalTwist {
-            vx: 1.0,
-            vy: 0.0,
+        r.setpoint = Setpoint {
+            vel: Vec2::new(0.0, 1.0),
             omega: 2.0,
         };
-        integrate(&mut r, sp, Vec2::ZERO, 0.001);
+        integrate(&mut r, Vec2::ZERO, 0.001);
         assert!((r.vel - Vec2::new(0.0, 1.0)).length() < 1e-9);
         assert!((r.omega - 2.0).abs() < 1e-12);
         assert!((r.pos.y - 0.001).abs() < 1e-12);
@@ -512,9 +537,8 @@ mod tests {
         let dt = 0.001;
         let mut max_x: f64 = 0.0;
         for _ in 0..3000 {
-            r.setpoint = limit_setpoint(r.setpoint, None, &r.specs, dt);
-            let sp = r.setpoint;
-            integrate(&mut r, sp, Vec2::ZERO, dt);
+            r.setpoint = limit_setpoint(r.setpoint, None, r.orientation, &r.specs, dt);
+            integrate(&mut r, Vec2::ZERO, dt);
             max_x = max_x.max(r.pos.x);
         }
         assert!((r.pos.x - 1.0).abs() < 0.01, "x={}", r.pos.x);

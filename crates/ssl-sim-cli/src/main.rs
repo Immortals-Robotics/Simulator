@@ -77,7 +77,7 @@ struct RunArgs {
     /// Firmware movement limits applied to both teams' default robot specs.
     #[arg(
         long = "robot-limits",
-        value_name = "default|tigers|erforce|kiks|fast|grsim"
+        value_name = "default|tigers|erforce|kiks|immortals|fast|grsim"
     )]
     robot_limits: Option<String>,
 
@@ -284,6 +284,7 @@ const LIMITS: &[(&str, &str)] = &[
     ("tigers", "TIGERs Mannheim envelope"),
     ("erforce", "ER-Force envelope"),
     ("kiks", "KIKS envelope"),
+    ("immortals", "Immortals envelope (GO26 logs)"),
     ("fast", "upper envelope seen in the logs"),
     ("grsim", "grSim's unconstrained defaults"),
 ];

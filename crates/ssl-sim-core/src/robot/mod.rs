@@ -10,13 +10,23 @@ pub mod kicker;
 use crate::params::RobotSpecs;
 use crate::types::{rotate, MoveCommand, RobotCommand, RobotId, RobotState, SimTime, Vec2};
 
-/// Firmware-side velocity setpoint after rate limiting, robot frame.
+/// Velocity in the robot frame.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct LocalTwist {
     /// Forward [m/s].
     pub vx: f64,
     /// Left [m/s].
     pub vy: f64,
+    /// CCW [rad/s].
+    pub omega: f64,
+}
+
+/// Firmware-side velocity setpoint after rate limiting. The linear part is in
+/// the world frame, so limiting its rate of change limits true acceleration.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Setpoint {
+    /// World velocity [m/s].
+    pub vel: Vec2,
     /// CCW [rad/s].
     pub omega: f64,
 }
@@ -41,7 +51,7 @@ pub struct Robot {
     /// Sim time at which `command` was received.
     pub command_time: SimTime,
     /// Rate-limited setpoint the "firmware" is currently tracking.
-    pub setpoint: LocalTwist,
+    pub setpoint: Setpoint,
     /// Kicker charge/cooldown state.
     pub kicker: kicker::KickerState,
     /// Dribbler state.
@@ -67,7 +77,7 @@ impl Robot {
             omega: 0.0,
             command: RobotCommand::default(),
             command_time: SimTime::ZERO,
-            setpoint: LocalTwist::default(),
+            setpoint: Setpoint::default(),
             kicker: kicker::KickerState::default(),
             dribbler: dribbler::DribblerState::default(),
             force_target: None,

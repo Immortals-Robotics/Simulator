@@ -218,7 +218,8 @@ impl Default for RobotLimits {
 
 impl RobotLimits {
     /// Named presets fitted from 2026 game logs: `default`, `tigers`,
-    /// `erforce`, `kiks`, `fast` (upper envelope), `grsim` (grSim's limits).
+    /// `erforce`, `kiks`, `immortals`, `fast` (upper envelope), `grsim`
+    /// (grSim's limits).
     pub fn preset(name: &str) -> Option<Self> {
         let d = Self::default();
         Some(match name.to_ascii_lowercase().as_str() {
@@ -246,6 +247,14 @@ impl RobotLimits {
                 acc_speedup_angular_max: 45.0,
                 acc_brake_angular_max: 45.0,
                 ..d
+            },
+            "immortals" => Self {
+                acc_speedup_absolute_max: 3.2,
+                acc_brake_absolute_max: 4.1,
+                vel_absolute_max: 3.4,
+                acc_speedup_angular_max: 40.0,
+                acc_brake_angular_max: 40.0,
+                vel_angular_max: 10.0,
             },
             "fast" => Self {
                 acc_speedup_absolute_max: 4.5,
@@ -331,8 +340,9 @@ pub struct DriveParams {
     pub max_wheel_speed: f64,
     /// Max drive force per wheel [N] (motor torque / wheel radius).
     pub max_wheel_force: f64,
-    /// Drive force per m/s of wheel-speed error [N/(m/s)].
-    pub velocity_gain: f64,
+    /// Time constant [s] of the velocity controller: each body axis follows its
+    /// setpoint as a first-order lag while no wheel saturates.
+    pub velocity_time_constant: f64,
     /// Friction coefficient along the wheel drive direction.
     pub mu_drive: f64,
     /// Friction coefficient along the roller (free) direction.
@@ -350,9 +360,9 @@ impl Default for DriveParams {
             wheel_radius: 0.027,
             wheel_mount_radius: 0.0875,
             max_wheel_speed: 5.0,
-            max_wheel_force: 6.0,
-            velocity_gain: 60.0,
-            mu_drive: 0.8,
+            max_wheel_force: 8.0,
+            velocity_time_constant: 0.02,
+            mu_drive: 1.2,
             mu_lateral: 0.05,
             coast_decel: 8.0,
             coast_angular_decel: 50.0,

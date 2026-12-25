@@ -49,7 +49,7 @@ ssl-sim run [--config sim.toml] [--division a|b] [--robots N]
             [--realism none|realistic|go26|rc26|erforce_friendly|
                        erforce_realistic|erforce_rc2021|<file.toml>]
             [--ball-preset default|go26|rc26|erforce|tigers|grsim]
-            [--robot-limits default|tigers|erforce|kiks|fast|grsim]
+            [--robot-limits default|tigers|erforce|kiks|immortals|fast|grsim]
             [--cameras 1|2|4]
             [--seed N|random] [--vision-addr HOST:PORT] [--localhost]
             [--truth] [--no-legacy-grsim] [--duration SECS]

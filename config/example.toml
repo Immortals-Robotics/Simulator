@@ -137,9 +137,12 @@ model = "wheels"
 wheel_radius = 0.027
 wheel_mount_radius = 0.0875
 max_wheel_speed = 5.0
-max_wheel_force = 6.0
-velocity_gain = 60.0
-mu_drive = 0.8
+# Motor force [N] and traction coefficient per wheel; inferred so that the
+# measured brake limits are reachable in every direction, not fitted.
+max_wheel_force = 8.0
+# How fast the body follows the limited setpoint [s], per axis.
+velocity_time_constant = 0.02
+mu_drive = 1.2
 mu_lateral = 0.05
 coast_decel = 8.0
 coast_angular_decel = 50.0
@@ -196,9 +199,9 @@ model = "wheels"
 wheel_radius = 0.027
 wheel_mount_radius = 0.0875
 max_wheel_speed = 5.0
-max_wheel_force = 6.0
-velocity_gain = 60.0
-mu_drive = 0.8
+max_wheel_force = 8.0
+velocity_time_constant = 0.02
+mu_drive = 1.2
 mu_lateral = 0.05
 coast_decel = 8.0
 coast_angular_decel = 50.0

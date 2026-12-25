@@ -191,15 +191,15 @@ Per-robot `RobotSpecs` (all fields settable live from the protocol):
 | shoot_radius | 0.0965 m | seated ball centre = c2d + r_ball (measured 0.097–0.099 m; seat_depth 0) |
 | max_linear_kick_speed | 6.5 m/s | ER-Force gen-2020 |
 | max_chip_kick_speed | 5.5 m/s | |
-| limits.vel_absolute_max / vel_angular_max | 3.0 m/s / 12 rad/s | fitted 2026 (p99 2.5–2.9, ω max 9–15); presets tigers/erforce/kiks/fast/grsim |
+| limits.vel_absolute_max / vel_angular_max | 3.0 m/s / 12 rad/s | fitted 2026 (p99 2.5–2.9, ω max 9–15); presets tigers/erforce/kiks/immortals/fast/grsim |
 | limits.acc_speedup_absolute_max / brake | 3.5 / 5.0 m/s² | fitted (p95 3.2–4.2 / 4–6) |
 | limits.acc_speedup_angular_max / brake | 40 / 40 rad/s² | |
 | wheel_angles | (60,135,225,300)° CCW | grSim layout |
 | wheel_radius | 0.027 m | grSim ini |
 | motor.max_wheel_speed | derived from vel_absolute_max·1.3 | |
-| motor.max_force_per_wheel | 6 N (≈ 0.16 N·m torque at 0.027 m) | tuned so 4 wheels give ≈ 7–8 m/s² peak |
-| motor.velocity_gain | 60 N per m/s of wheel-speed error | |
-| traction.mu_drive | 0.8 | grSim wheel tangent |
+| drive.max_wheel_force | 8 N (≈ 0.22 N·m torque at 0.027 m) | inferred: above the traction limit, so traction governs |
+| drive.velocity_time_constant | 0.02 s | first-order lag per body axis |
+| drive.mu_drive | 1.2 | inferred: the measured braking must be reachable in every direction |
 | traction.mu_lateral | 0.05 | grSim roller axis |
 | kicker.charge_time | 0.1 s (configurable; realistic ≈ 1–2 s) | ER-Force |
 | kicker.max_ball_height | 0.05 m | ER-Force |
@@ -218,17 +218,27 @@ the cut discs), so face-to-face robots stop at 2·c2d instead of 2·radius.
 **Drive, `wheels` mode (default)**: robot is a 2D rigid body `(x, y, θ, vx,
 vy, ω)` with mass and `inertia_z`. Each substep:
 
-1. *Firmware limiter*: the commanded local twist is rate-limited toward the
-   previous setpoint using `RobotLimits` (separate speed-up and brake
-   accelerations, absolute and angular), then clamped to the velocity limits.
+1. *Firmware limiter*: the commanded local twist is rotated into the world
+   with the current orientation, and the setpoint, a world-frame velocity plus
+   ω, is rate-limited toward it using `RobotLimits`, then clamped to the
+   velocity limits. Working in the world frame bounds the true acceleration:
+   spin does not disturb a straight line, and a circle slows to
+   `v = a_max / ω`. A change that opposes the setpoint (`Δv·v < 0`,
+   `Δω·ω < 0`) uses the brake limit, any other the speed-up limit; between
+   sideways and head-on braking the linear limit follows the half ellipse
+   with those two semi-axes, so it has no jump.
    This is what real firmware does and what strategy code assumes.
-2. *Inverse kinematics*: wheel surface speed setpoints
+2. *Inverse kinematics*: the setpoint is rotated back to the robot frame and
+   turned into wheel surface speed targets
    `u_i* = −vx sin φᵢ + vy cos φᵢ + R·ω` (R = wheel mounting radius = radius −
-   half wheel thickness ≈ 0.0875 m).
-3. *Wheel forces*: actual surface speed `u_i` from the body twist by the same
-   formula; drive force along the wheel tangent
-   `F_i = clamp(K_v (u_i* − u_i), ±F_max)`; traction clamp
-   `|F_i| ≤ mu_drive·N_i`, `N_i = m g / 4`; lateral roller friction
+   half wheel thickness ≈ 0.0875 m), clamped to `max_wheel_speed`.
+3. *Wheel forces*: the least-squares twist `e` of the wheel-speed errors
+   `u_i* − u_i` asks for the body wrench `w = (m e_x, m e_y, I e_ω) / τ`
+   (`τ = velocity_time_constant`), delivered by the minimum-norm wheel forces
+   `F = A (AᵀA)⁻¹ w`, `A` rows `(−sin φᵢ, cos φᵢ, R)`. Unsaturated, the three
+   axes are therefore independent first-order lags. Then motor and traction
+   clamp per wheel, `|F_i| ≤ min(max_wheel_force, mu_drive·N_i)`,
+   `N_i = m g / 4`, and lateral roller friction
    `F_lat = −mu_lateral·N_i·sign(v_lat)` (small). Sum to body force/torque.
 4. *Integrate* with semi-implicit Euler.
 
@@ -239,6 +249,9 @@ robot frame first.
 
 **Drive, `ideal` mode**: skip 3; integrate the limited setpoint directly. For
 fast CI and for teams that want grSim-like behaviour. Robots still collide.
+
+While a `by_force` mover drags a robot its motors are off in both modes and
+its spin decays at `coast_angular_decel`.
 
 **Kicker**: `kick_speed > 0` in the current command fires when charged and
 the ball is in the kick zone (ball centre within `[c2d − 0.005, c2d +

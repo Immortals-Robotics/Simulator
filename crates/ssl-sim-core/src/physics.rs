@@ -56,9 +56,9 @@ pub fn step_robots(
         } else {
             robot.commanded_twist(now, config.command_timeout)
         };
-        robot.setpoint = drive::limit_setpoint(robot.setpoint, target, &robot.specs, dt);
-        let setpoint = robot.setpoint;
-        drive::integrate(robot, setpoint, Vec2::ZERO, dt);
+        robot.setpoint =
+            drive::limit_setpoint(robot.setpoint, target, robot.orientation, &robot.specs, dt);
+        drive::integrate(robot, Vec2::ZERO, dt);
     }
     collision::resolve_robot_contacts(robots, field, walls, &config.contact, events);
 }

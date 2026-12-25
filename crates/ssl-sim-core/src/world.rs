@@ -12,7 +12,7 @@ use crate::field::{default_formation, Division, FieldGeometry, WallSegment};
 use crate::params::{Realism, RobotSpecs, SimConfig};
 use crate::physics;
 use crate::rng::{normal, Rngs};
-use crate::robot::Robot;
+use crate::robot::{Robot, Setpoint};
 use crate::types::{
     BallState, Event, RobotCommand, RobotId, RobotState, SimError, SimTime, Team, TeleportBall,
     TeleportRobot, Vec2, Vec3,
@@ -324,7 +324,10 @@ impl World {
         }
         if let Some(v) = req.velocity {
             robot.vel = v;
-            robot.setpoint = robot.local_velocity();
+            robot.setpoint = Setpoint {
+                vel: v,
+                omega: robot.omega,
+            };
         }
         if let Some(w) = req.angular_velocity {
             robot.omega = w;
