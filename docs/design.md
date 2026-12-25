@@ -158,13 +158,15 @@ is zero, else other-hops damping; spin set to rolling; hop loop ends when the
 next apex would be below `min_hop_height`, then flat model. No air drag or
 Magnus (documented limitation, hook left for later).
 
-**Collision kernel** (Sumatra, with spin kept): for contact normal n̂, object
+**Collision kernel** (Sumatra): for contact normal n̂, object
 surface velocity u (including ω × r of the robot), ball velocity v:
 `if n̂·u ≤ n̂·v: no effect` (receding); `v'_n = n̂·u + (n̂·u − n̂·v)(1 − k_n)`,
 `v'_t = k_t·(t̂·u) + (1 − k_t)(t̂·v)`, `v'_z` scaled by `(1 − k_t)` for
-vertical walls. Pairs: ball–robot hull `k_n 0.5`, `k_t 0.0`; ball–kicker face
-`k_n 0.6`, `k_t 0.3`; ball–wall `k_n 0.5`; ball–goal frame `k_n 0.5`. Spin is
-reflected and damped by 0.4 rather than discarded. The robot receives the
+vertical walls. Pairs: ball–robot hull `k_n 0.5`, `k_t 0.3`; ball–kicker face
+`k_n 0.8`, `k_t 0.4`; ball–wall and ball–goal frame `k_n 0.5`, `k_t 0`. The
+ball leaves every contact rolling at its outgoing horizontal velocity: the
+coefficients were fitted to velocities 15 to 110 ms after contact, so they
+already include what the carpet does afterwards. The robot receives the
 equal and opposite impulse (negligible but keeps momentum honest).
 
 **Height gating**: a ball contacts a robot only if `z_ball − r < robot.height`;
@@ -257,9 +259,10 @@ its spin decays at `coast_angular_decel`.
 the ball is in the kick zone (ball centre within `[c2d − 0.005, c2d +
 r_ball + 0.015]` along the heading, within `±dribbler_width/2` laterally,
 `z_ball < max_ball_height`). Impulse sets the ball velocity to
-`R(θ)·(cos α, 0, sin α)·speed` plus the robot's own velocity, after cancelling
-the ball's incoming normal component; `speed` clamped to `[0.05,
-max_linear|chip]`, `α` = `kick_angle` degrees (any value accepted; 0 straight,
+`R(θ)·(cos α, 0, sin α)·speed` plus the hull's surface velocity at the ball
+(robot velocity and `ω × r`), after cancelling the ball's incoming normal
+component; a command older than `command_timeout` does not fire; `speed`
+clamped to `[0.05, max_linear|chip]`, `α` = `kick_angle` degrees (any value accepted; 0 straight,
 45 typical chip). Spin reset to zero. Discharge, recharge after
 `charge_time`. Dribbler is released for that substep. Feedback gets a
 `kick` event for the legacy `Robots_Status`. Realism adds per-kick errors
@@ -275,10 +278,11 @@ toward the seated point `(shoot_radius, 0)` in the robot frame plus the robot
 surface velocity as the target velocity, with a force budget
 `m_ball · hold_accel · min(1, rpm / max_speed_rpm)`. If the required force to
 keep the ball seated (from the relative acceleration of the robot and the
-ball's lateral velocity) exceeds the budget, the ball slips and leaves. Ball
-spin is driven backward (`−ω_dribbler·r_roller`), which shortens a subsequent
-kick's slide phase. `glue` mode (realism `simulate_dribbling = false`) instead
-snaps the ball to the seated point and gives it the surface velocity (Sumatra
+ball's lateral velocity) exceeds the budget, the ball slips and leaves. The
+budget was fitted as the robot acceleration at ball loss, so it is the only
+holding force: the dribbler accelerates the ball's spin together with its
+velocity, which leaves no slip for the carpet to act on. `glue` mode
+(realism `simulate_dribbling = false`) instead snaps the ball to the seated point and gives it the surface velocity (Sumatra
 behaviour). `dribbler_ball_contact` feedback is the barrier test: ball centre
 within `[c2d, c2d + 0.0235]` along the heading and `±(r·sin half-angle)`
 laterally (Sumatra/TIGERs IR geometry), evaluated at reply time.
@@ -535,7 +539,7 @@ Deviations and simplifications, all deliberate:
 - Ball–robot hull contact uses the exact Minkowski sum (rounded chord
   corners; corner hits use hull damping, not kicker damping).
 - Dribbler: forward push is rigid, only pull and lateral components consume
-  the traction budget; imparted back-spin is capped at 1 m/s contact speed;
+  the traction budget; no back-spin is modelled, held or slipping;
   a held ball may penetrate the chord by `seat_depth`; regrab has 80 %
   hysteresis. Barrier test also requires ball centre below 6 cm.
 - `by_force` movers are critically damped springs (ER-Force gains converted
@@ -543,8 +547,8 @@ Deviations and simplifications, all deliberate:
 - Robot–robot collision events fire only when the pair approaches faster
   than 2 cm/s; goal frames act as walls for robots; robots are clamped to
   the room box.
-- Spin on contact is mirrored about the contact plane and scaled by
-  `spin_retention`, not reflected with angular-momentum transfer.
+- Spin is not carried through a contact: the ball leaves it rolling, there is
+  no angular-momentum transfer.
 - Vision: robots are never occluded; positional noise is not a function of
   ball height (only `area` carries it); spurious dribbler balls skip the
   occlusion re-test; the *advertised* `camera_position_error` is still a

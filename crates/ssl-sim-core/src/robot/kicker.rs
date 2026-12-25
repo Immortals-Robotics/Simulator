@@ -67,8 +67,9 @@ pub fn in_kick_zone(robot: &Robot, ball: &BallState, params: &BallParams) -> boo
 /// If the robot's command requests a kick, the kicker is charged and the ball
 /// is in the kick zone: set the ball velocity to the kick velocity (robot
 /// heading rotated up by `kick_angle_deg`, speed clamped to
-/// `[min_speed, max_linear|max_chip]`, plus the robot's own velocity, after
-/// cancelling `incoming_damping` of the ball's incoming normal velocity),
+/// `[min_speed, max_linear|max_chip]`, plus the hull's velocity at the ball,
+/// including the robot's rotation, after cancelling `incoming_damping` of the
+/// ball's incoming normal velocity),
 /// zero the spin, discharge, and return the event. Chip if angle > 0.
 ///
 /// Realism errors, drawn from `rng` in this order: the direction is rotated by
@@ -124,9 +125,11 @@ pub fn try_kick<R: Rng>(
         Vec3::ZERO
     };
 
-    let robot_vel = Vec3::new(robot.vel.x, robot.vel.y, 0.0);
+    // The ball moves with the hull, including its rotation (`omega x r`).
+    let hull = robot.surface_velocity(ball.pos_xy());
+    let hull_vel = Vec3::new(hull.x, hull.y, 0.0);
     ball.vel = kick_velocity(robot.orientation + direction_err, elevation_deg, speed)
-        + robot_vel
+        + hull_vel
         + retained;
     ball.spin = Vec2::ZERO;
 

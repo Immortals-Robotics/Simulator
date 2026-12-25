@@ -6,8 +6,8 @@
 //! chord, height-gated by robot height), wall segments (height-gated) and the
 //! room box, ordered by time of impact. Response uses the Sumatra kernel with
 //! `damp_normal` (1 = inelastic) and `damp_tangent` (blend toward the surface
-//! velocity), keeps a damped spin, and returns the impulse applied to the
-//! other body.
+//! velocity), leaves the ball rolling at its outgoing velocity, and returns the
+//! impulse applied to the other body.
 //!
 //! The robot hull used for the ball is the exact Minkowski sum of
 //! `disc(R) ∩ {x <= c2d}` with the ball disc: a circle of radius `R + r`
@@ -485,7 +485,9 @@ pub fn support_height(ball: &BallState, robots: &BTreeMap<RobotId, Robot>) -> f6
 }
 
 /// Apply the contact response to `ball` and return the impulse [N s] the
-/// ball exerted on the surface (for robots).
+/// ball exerted on the surface (for robots). The ball leaves rolling at its
+/// outgoing horizontal velocity: the damping values were fitted to velocities
+/// 15 to 110 ms after contact, so they already include what the carpet does.
 pub fn resolve_ball_contact(
     ball: &mut BallState,
     contact: &BallContact,
@@ -519,16 +521,7 @@ pub fn resolve_ball_contact(
     let new_vel = n * vn_new + u_tan * damp_t + v_tan * (1.0 - damp_t);
     let impulse = (ball.vel - new_vel) * params.mass;
     ball.vel = new_vel;
-    let s = ball.spin;
-    let n_xy = contact.normal_xy();
-    ball.spin = if n_xy.length_squared() < 1e-24 {
-        // Landed on a flat top: rolling on it, like a touchdown on the carpet.
-        Vec2::new(new_vel.x, new_vel.y)
-    } else {
-        // Spin: mirror about the (horizontal) contact plane and damp.
-        let m = n_xy.normalize();
-        (s - m * (2.0 * s.dot(m))) * contacts.spin_retention
-    };
+    ball.spin = ball.vel_xy();
     impulse
 }
 
@@ -967,9 +960,8 @@ mod tests {
         assert!((ball.vel.x - 2.0 * (1.0 - c.ball_wall_normal)).abs() < 1e-12);
         assert!((ball.vel.y - 0.5).abs() < 1e-12);
         assert!((j.x - (-2.0 - 1.0) * p.mass).abs() < 1e-12);
-        // spin mirrored and damped
-        assert!((ball.spin.x - 2.0 * c.spin_retention).abs() < 1e-12);
-        assert!((ball.spin.y - 0.5 * c.spin_retention).abs() < 1e-12);
+        // rolling afterwards
+        assert_eq!(ball.spin, ball.vel_xy());
         // kicker face with tangential blend toward the moving surface
         let mut ball = ball_at(Vec2::ZERO, Vec2::new(-1.0, 0.0));
         let contact = BallContact {
@@ -1050,8 +1042,8 @@ mod tests {
         assert!((ball.pos.x - expected_x).abs() < 1e-6, "x={}", ball.pos.x);
         assert!((ball.vel.x - 2.0 * (1.0 - c.ball_robot_normal)).abs() < 1e-9);
         assert!(j.x < 0.0);
-        // spin mirrored: still roughly rolling in the new direction
-        assert!(ball.spin.x > 0.0);
+        // rolling in the new direction
+        assert_eq!(ball.spin, ball.vel_xy());
     }
 
     #[test]

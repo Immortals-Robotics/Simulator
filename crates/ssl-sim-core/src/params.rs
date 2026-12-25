@@ -149,8 +149,6 @@ pub struct ContactParams {
     pub ball_wall_normal: f64,
     /// Ball vs boundary boards tangential blend.
     pub ball_wall_tangent: f64,
-    /// Factor applied to the ball spin on any contact (1 = keep, 0 = kill).
-    pub spin_retention: f64,
     /// Robot vs robot coefficient of restitution.
     pub robot_robot_restitution: f64,
     /// Robot vs robot tangential friction blend.
@@ -174,7 +172,6 @@ impl Default for ContactParams {
             ball_kicker_tangent: 0.4,
             ball_wall_normal: 0.5,
             ball_wall_tangent: 0.0,
-            spin_retention: 0.6,
             robot_robot_restitution: 0.2,
             robot_robot_friction: 0.1,
             robot_wall_restitution: 0.1,
@@ -414,8 +411,6 @@ pub struct DribblerParams {
     pub hold_accel_stddev: f64,
     /// Lower clamp for the per-robot draw [m/s^2].
     pub hold_accel_min: f64,
-    /// Roller radius [m], used for the back-spin imparted to the ball.
-    pub roller_radius: f64,
     /// Depth [m] behind the kicker face where the ball is pulled to (seated point).
     pub seat_depth: f64,
     /// Perfect "glue" mode: ball is snapped to the seated point while dribbling.
@@ -429,7 +424,6 @@ impl Default for DribblerParams {
             hold_accel: 3.0,
             hold_accel_stddev: 1.0,
             hold_accel_min: 1.5,
-            roller_radius: 0.007,
             seat_depth: 0.0,
             glue: false,
         }

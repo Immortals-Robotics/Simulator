@@ -205,6 +205,7 @@ impl World {
             &self.field,
             &self.walls,
             &self.config,
+            self.time,
             &mut self.rngs,
             &mut self.events,
         );

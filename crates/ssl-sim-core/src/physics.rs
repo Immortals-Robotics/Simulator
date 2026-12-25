@@ -63,35 +63,38 @@ pub fn step_robots(
     collision::resolve_robot_contacts(robots, field, walls, &config.contact, events);
 }
 
-/// Ball phase: kicks (`kicker::try_kick` for every robot whose command asks,
-/// with the realism kick errors drawn from `rngs.physics`), dribbler forces,
-/// `by_force` mover, then the collision sweep loop (advance to each contact
-/// by time of impact, resolve, repeat up to 4 times), then the free advance
-/// of the remaining time. A ball whose centre is over a robot top uses that
+/// Ball phase: kicks (`kicker::try_kick` for every robot whose command asks
+/// and has not timed out at `now`, with the realism kick errors drawn from
+/// `rngs.physics`), dribbler forces, `by_force` mover, then the collision
+/// sweep loop (advance to each contact by time of impact, resolve, repeat up
+/// to 4 times), then the free advance of the remaining time. A ball whose centre is over a robot top uses that
 /// top as its floor (`collision::support_height`). Updates every robot's
 /// `ball_contact`. Emits `Kick`, `DribblerSlip`, `Goal` and `BallLeftField`
 /// events.
+#[allow(clippy::too_many_arguments)]
 pub fn step_ball(
     ball: &mut Ball,
     robots: &mut BTreeMap<RobotId, Robot>,
     field: &FieldGeometry,
     walls: &[WallSegment],
     config: &SimConfig,
+    now: SimTime,
     rngs: &mut Rngs,
     events: &mut Vec<Event>,
 ) {
     let dt = config.substep;
-    let params = &config.ball;
+    let mut params = config.ball;
     let room = field.room_half_extents();
 
     // 1. Kicks.
     let mut kicked_by: Option<RobotId> = None;
     for robot in robots.values_mut() {
-        if robot.command.kick_speed.is_some_and(|s| s > 0.0) && robot.kicker.charged {
+        let timed_out = now.minus(robot.command_time).as_secs_f64() > config.command_timeout;
+        if !timed_out && robot.command.kick_speed.is_some_and(|s| s > 0.0) && robot.kicker.charged {
             if let Some(ev) = kicker::try_kick(
                 robot,
                 &mut ball.state,
-                params,
+                &params,
                 &config.realism,
                 &mut rngs.physics,
             ) {
@@ -109,7 +112,7 @@ pub fn step_ball(
             robot.dribbler.holding = false;
             continue;
         }
-        let out = dribbler::apply(robot, &mut ball.state, params, dt);
+        let out = dribbler::apply(robot, &mut ball.state, &params, dt);
         if out.slipped {
             events.push(Event::DribblerSlip { robot: robot.id });
         }
@@ -117,6 +120,8 @@ pub fn step_ball(
             held_by = Some(robot.id);
         }
         if out.reaction_force != Vec2::ZERO {
+            // The rest snap would undo the push on a ball that starts moving.
+            params.rest_speed = 0.0;
             robot.vel += out.reaction_force / robot.specs.mass.max(1e-6) * dt;
         }
     }
@@ -132,7 +137,7 @@ pub fn step_ball(
     }
 
     // 4. Collision sweep loop.
-    collision::depenetrate_ball_except(&mut ball.state, robots, walls, room, params, held_by);
+    collision::depenetrate_ball_except(&mut ball.state, robots, walls, room, &params, held_by);
     let mut remaining = dt;
     for _ in 0..MAX_CONTACTS {
         if remaining <= 0.0 {
@@ -144,19 +149,19 @@ pub fn step_ball(
             robots,
             walls,
             room,
-            params,
+            &params,
             held_by,
         ) else {
             break;
         };
         if contact.time > 0.0 {
             let floor = collision::support_height(&ball.state, robots);
-            let traj = BallTrajectory::from_state_on(&ball.state, params, floor);
+            let traj = BallTrajectory::from_state_on(&ball.state, &params, floor);
             ball.state = traj.state_at(contact.time);
             remaining -= contact.time;
         }
         let impulse =
-            collision::resolve_ball_contact(&mut ball.state, &contact, params, &config.contact);
+            collision::resolve_ball_contact(&mut ball.state, &contact, &params, &config.contact);
         if let Some(robot) = contact.surface.robot().and_then(|id| robots.get_mut(&id)) {
             let j = Vec2::new(impulse.x, impulse.y);
             let contact_point = ball.state.pos_xy() - contact.normal_xy() * params.radius;
@@ -167,7 +172,7 @@ pub fn step_ball(
     }
     if remaining > 0.0 {
         let floor = collision::support_height(&ball.state, robots);
-        ball.advance_on(remaining, params, floor);
+        ball.advance_on(remaining, &params, floor);
     }
 
     // 5. Feedback and events.
@@ -212,7 +217,7 @@ mod tests {
         Rngs::from_seed(1)
     }
 
-    /// `step_ball` with a throwaway RNG.
+    /// `step_ball` at time zero with a throwaway RNG.
     fn step(
         ball: &mut Ball,
         robots: &mut BTreeMap<RobotId, Robot>,
@@ -221,7 +226,16 @@ mod tests {
         cfg: &SimConfig,
         events: &mut Vec<Event>,
     ) {
-        step_ball(ball, robots, field, walls, cfg, &mut rngs(), events);
+        step_ball(
+            ball,
+            robots,
+            field,
+            walls,
+            cfg,
+            SimTime::ZERO,
+            &mut rngs(),
+            events,
+        );
     }
 
     /// A large field so that the test balls never leave it (goal tests need
@@ -415,6 +429,8 @@ mod tests {
         let field = big_field();
         let mut robots: BTreeMap<RobotId, Robot> = BTreeMap::new();
         let mut a = robot(0, Vec2::ZERO, 0.0);
+        // Below the 3.0 m/s^2 holding budget (the default limit is above it).
+        a.specs.limits.acc_speedup_absolute_max = 2.5;
         a.set_command(
             RobotCommand {
                 movement: Some(MoveCommand::LocalVelocity {
