@@ -19,6 +19,10 @@ use crate::types::{
 };
 use crate::vision::{VisionModel, VisionOutput};
 
+/// Most commands one robot can have on the radio link; the oldest is dropped
+/// beyond that.
+const MAX_PENDING_COMMANDS: usize = 64;
+
 /// Ground truth of the whole world at one instant.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorldSnapshot {
@@ -56,7 +60,13 @@ impl World {
     }
 
     /// Create a world with explicit field geometry.
-    pub fn with_field(config: SimConfig, division: Division, field: FieldGeometry) -> Self {
+    ///
+    /// The realism's `simulate_dribbling` decides the dribbler mode of both
+    /// teams, as in [`World::set_realism`].
+    pub fn with_field(mut config: SimConfig, division: Division, field: FieldGeometry) -> Self {
+        let glue = !config.realism.simulate_dribbling;
+        config.blue_specs.dribbler.glue = glue;
+        config.yellow_specs.dribbler.glue = glue;
         let walls = field.walls(config.wall_height);
         let rngs = Rngs::from_seed(config.seed);
         let vision = VisionModel::new(config.vision.clone(), config.realism.clone(), &field);
@@ -191,6 +201,7 @@ impl World {
     /// Advance exactly one substep.
     pub fn step(&mut self) {
         let dt = self.config.substep;
+        self.deliver_commands();
         physics::step_robots(
             &mut self.robots,
             &self.field,
@@ -221,6 +232,19 @@ impl World {
         );
     }
 
+    /// Hand every robot the queued commands that have reached it by now.
+    fn deliver_commands(&mut self) {
+        for robot in self.robots.values_mut() {
+            while let Some(&(due, command)) = robot.pending.front() {
+                if due > self.time {
+                    break;
+                }
+                robot.pending.pop_front();
+                robot.set_command(command, due);
+            }
+        }
+    }
+
     /// Advance by `duration`, which must be a whole number of substeps.
     pub fn step_for(&mut self, duration: SimTime) -> Result<u64, SimError> {
         let sub = self.config.substep_time().as_nanos().max(1);
@@ -245,17 +269,31 @@ impl World {
 
     // ----- control -----
 
-    /// Store a robot command (replacement semantics).
+    /// Send a robot command (replacement semantics). It reaches the robot after
+    /// `realism.command_delay`, or right away when that is zero.
     pub fn set_robot_command(
         &mut self,
         id: RobotId,
         command: RobotCommand,
     ) -> Result<(), SimError> {
-        let now = self.time;
-        self.robots
-            .get_mut(&id)
-            .map(|r| r.set_command(command, now))
-            .ok_or(SimError::UnknownRobot(id))
+        let delay = SimTime::from_secs_f64(self.config.realism.command_delay);
+        let due = self.time.plus(delay);
+        let robot = self.robots.get_mut(&id).ok_or(SimError::UnknownRobot(id))?;
+        // After the delay was shortened, older commands can still be due later
+        // than this one; they are obsolete.
+        while robot.pending.back().is_some_and(|&(t, _)| t > due) {
+            robot.pending.pop_back();
+        }
+        if delay == SimTime::ZERO {
+            robot.pending.clear();
+            robot.set_command(command, due);
+            return Ok(());
+        }
+        if robot.pending.len() == MAX_PENDING_COMMANDS {
+            robot.pending.pop_front();
+        }
+        robot.pending.push_back((due, command));
+        Ok(())
     }
 
     /// Teleport / push the ball.
@@ -364,7 +402,8 @@ impl World {
         Ok(())
     }
 
-    /// Replace the realism config (vision and dribbler mode).
+    /// Replace the realism config (vision, dribbler mode, and the delay of
+    /// commands sent from now on).
     pub fn set_realism(&mut self, realism: Realism) {
         let glue = !realism.simulate_dribbling;
         for r in self.robots.values_mut() {

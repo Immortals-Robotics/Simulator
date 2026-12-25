@@ -166,8 +166,8 @@ hold_accel = 3.0
 hold_accel_stddev = 1.0
 hold_accel_min = 1.5
 seat_depth = 0.0
-# true = perfect "glue" mode. The erforce_rc2021 realism preset turns this on
-# via simulate_dribbling = false.
+# true = perfect "glue" mode. Always overridden by the realism: set
+# simulate_dribbling = false there (as the erforce_rc2021 preset does).
 glue = false
 
 [yellow_specs]
@@ -409,6 +409,7 @@ calibration_orientation_warp = 0.02
 kick_direction_stddev = 0.04363323129985824   # 2.5 deg
 chip_angle_stddev = 0.10471975511965978       # 6.0 deg
 kick_speed_factor_stddev = 0.1
-# Fixed delay on incoming robot commands [s]. NOT IMPLEMENTED YET: the net
-# layer applies commands at the next substep regardless of this value.
-command_delay = 0.0
+# Radio latency [s]: a robot acts on a command this long after it was received.
+# 10 ms is an assumption for a 60 Hz nRF link, not a measurement; 0 = act on
+# the next substep.
+command_delay = 0.01

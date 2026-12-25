@@ -394,7 +394,11 @@ warp (`calibration_warp_stddev`, `calibration_warp_length`,
 `calibration_orientation_offset`, `calibration_orientation_warp`), the kick
 imperfections (`kick_direction_stddev`, `chip_angle_stddev`,
 `kick_speed_factor_stddev`) and `command_delay`; the extras are config-file
-only, since the ER-Force message has no room for them. Rig geometry and what a
+only, since the ER-Force message has no room for them. `command_delay` is the
+radio latency: the core queues each command per robot and the robot acts on it
+that much later, its command timeout counting from then. `realistic` (and so
+`go26`, `rc26`) uses 10 ms, an assumption for a 60 Hz nRF link until measured;
+`none` and the ER-Force presets use 0. Rig geometry and what a
 camera reports live in `VisionConfig` instead.
 
 Presets: `none`, **`realistic` (default, measured from the 2026 corpus)**,
@@ -534,8 +538,8 @@ sensor sizes), frame-period jitter, and tuning `ball_visibility_threshold`
 to the measured 0.65 detection rate at 0.10 m.
 
 Deviations and simplifications, all deliberate:
-- `realism.command_delay` is accepted in config but not applied; commands
-  take effect at the next substep.
+- `realism.command_delay` is one fixed delay (no jitter), and its 10 ms
+  default is assumed, not measured; robot feedback is not delayed.
 - Ball–robot hull contact uses the exact Minkowski sum (rounded chord
   corners; corner hits use hull damping, not kicker damping).
 - Dribbler: forward push is rigid, only pull and lateral components consume

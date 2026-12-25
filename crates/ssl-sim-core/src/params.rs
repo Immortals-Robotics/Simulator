@@ -414,6 +414,7 @@ pub struct DribblerParams {
     /// Depth [m] behind the kicker face where the ball is pulled to (seated point).
     pub seat_depth: f64,
     /// Perfect "glue" mode: ball is snapped to the seated point while dribbling.
+    /// `World` sets it from `Realism::simulate_dribbling`.
     pub glue: bool,
 }
 
@@ -661,7 +662,9 @@ pub struct Realism {
     pub simulate_dribbling: bool,
     /// Fixed per-camera radial offset applied to all reported objects [m].
     pub object_position_offset: f64,
-    /// Fixed delay applied to incoming robot commands [s].
+    /// Radio latency [s]: a robot command acts this long after it was sent.
+    /// At most 64 commands per robot are in flight (the oldest is dropped), so
+    /// keep `command_delay * command rate` below that.
     pub command_delay: f64,
     /// Std of the smooth per-camera position warp [m] (spatially varying calibration error).
     pub calibration_warp_stddev: f64,
@@ -799,7 +802,8 @@ impl Realism {
             vision_processing_time: 0.0073,
             simulate_dribbling: true,
             object_position_offset: 0.02,
-            command_delay: 0.0,
+            // Assumed for a 60 Hz nRF link; not measured on the real radios yet.
+            command_delay: 0.010,
             calibration_warp_stddev: 0.012,
             calibration_warp_length: 3.0,
             calibration_orientation_offset: 0.02,
