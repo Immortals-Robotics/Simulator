@@ -74,7 +74,11 @@ The limiter picks "brake" when `|target| < |setpoint|`. Reversing 3 → −3 m/s
 flips to the speed-up limit almost at once: 865 ms to zero against 619 ms for
 a plain stop.
 
-Fix: braking is defined by direction, `Δv · v < 0` (and `Δω · ω < 0`).
+Fix: braking is defined by direction. Head-on (`Δv` opposite to `v`) the
+brake limit applies, sideways or forward the speed-up limit, and in between
+the two are joined by a half ellipse. A hard switch at `Δv · v = 0` does not
+work: a robot on a circle sits exactly there and flickers between the limits.
+Angular uses `Δω · ω < 0`.
 
 ### F3. Sideways acceleration turns the robot (drive)
 
@@ -108,7 +112,10 @@ flat up to top speed, the signature of a limiter with traction to spare.
 
 Fix: defaults `mu_drive = 1.2`, `max_wheel_force = 8.0` N, giving 9.3 m/s²
 forward and 7.1 m/s² sideways, so the measured limits are reachable in every
-direction with margin. These two numbers are inferred, not fitted.
+direction with margin. These two numbers are inferred, not fitted. Braking
+without turning the robot saturates a little earlier on the diagonals (5.5 to
+6 m/s²): every limits preset brakes at its limit with no heading change
+except `fast` (6.0 m/s²), which reaches 5.93 and swings 0.07 rad at 135°.
 
 ### F5. Ball spin is mirrored at contacts (ball)
 
@@ -142,11 +149,20 @@ budget acts on a rolling ball at 2/3 strength and F5.2 pushes the ball out.
 The unit tests state that they run "with the dribbler only (no ground
 friction)".
 
-Fix: the budget is the only holding force. While the dribbler runs and the
-ball is in the mouth, the roller sets the ball's spin to the seat's surface
-velocity (no extra slip), whether or not it is currently slipping, so the
-budget acts at full strength in both states and nothing else pulls. The
-back-spin constants and `roller_radius` go away.
+Fix: the budget is the only holding force. The dribbler accelerates the
+ball's spin together with its velocity, so it adds no slip in either state:
+the budget acts at full strength whether the ball is held or slipping, and
+the carpet adds nothing. (Setting the spin to the seat's surface velocity,
+the first attempt, is itself slip once the ball lags the seat and brought the
+double count back.) The back-spin constants and `roller_radius` go away. The
+rest snap of the ball model is off for a substep in which a dribbler pushes,
+otherwise the 3 mm/s a substep adds can never start a resting ball.
+
+Measured after the fix, nominal robot: braking holds at 3.2 m/s² and loses
+the ball at 3.5; reversing and strafing hold at 2.5 and lose it at 3.2. With
+the default limits (3.5 speed-up, 5.0 brake) a robot that uses its full
+acceleration while dribbling now loses the ball, as real ones do; strategy
+code has to drive gently with the ball.
 
 ### F7. Smaller defects
 
@@ -185,15 +201,16 @@ back-spin constants and `roller_radius` go away.
 
 ## 5. Acceptance tests
 
-Each is a test in `ssl-sim-core` that fails at `587c7ab`.
+Each is a test in `crates/ssl-sim-core/tests/` (`drive.rs`, `ball.rs`,
+`command.rs`) that fails at `587c7ab`. They step a whole `World`.
 
 | Finding | Test |
 |---|---|
 | F1 | 2 m/s world-frame line with 0, 2, 6, 10 rad/s spin: mean velocity within 3 % of (2, 0), both drive models |
-| F1 | constant local 2 m/s with 8 rad/s, `ideal`: inertial acceleration never above the limit, steady speed `a_max / ω` |
-| F2 | 3 → −3 m/s reaches zero in the same time as 3 → 0 |
+| F1 | constant local 2 m/s with 8 rad/s, `ideal`: steady acceleration at the speed-up limit, never above the brake limit, steady speed `a_max / ω` |
+| F2 | 3 → −3 m/s slows down in the same time as 3 → 0 |
 | F3 | sideways step to 3 m/s: heading within 0.01 rad, path within 5 mm, speed within 1 % |
-| F3, F4 | stop from 2.5 m/s in every 15° direction: deceleration at least 0.97 of the brake limit, heading within 0.02 rad |
+| F3, F4 | stop from 2.5 m/s in every 15° direction: deceleration (90 % to 10 % of the speed) at least 0.97 of the brake limit, heading within 0.02 rad |
 | F5 | rolling ball at 3 m/s, 100 ms after contact: 0.50 ± 0.03 of its speed off the hull and off a board, 0.20 ± 0.03 off the kicker face |
 | F6 | full world, nominal budget: ball kept through braking, reversing and strafing at 2.0 m/s², lost at 4.5 m/s² |
 | F6 | a 30 ms over-budget jolt: ball re-seated within 0.3 s and never moving forward out of the mouth |
